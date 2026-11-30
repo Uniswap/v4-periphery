@@ -145,7 +145,10 @@ contract CompoundV3LendingAdapter is ILendingAdapter, PositionAmountResolver {
     /// @dev Encodes `IComet.withdrawTo(receiver, collateral, amount)`, which debits the account's
     ///      collateral and delivers it to `receiver` directly, so the account forwards nothing. The
     ///      `receiver` is validated by `MarginAccount` before executing. Comet's withdraw acts on the
-    ///      caller's own balances, so `account` must be the caller.
+    ///      caller's own balances, so `account` must be the caller. Comet rejects
+    ///      `type(uint256).max` for a collateral withdrawal, so the encoder resolves it to the
+    ///      account's collateral balance at encode time: a full-balance withdrawal then empties the
+    ///      asset even when a third party supplied more of it to the account first.
     function encodeWithdrawCollateral(address account, Market calldata market, uint256 amount, address receiver)
         external
         view
@@ -153,10 +156,10 @@ contract CompoundV3LendingAdapter is ILendingAdapter, PositionAmountResolver {
     {
         _resolve(market);
         if (account != msg.sender) revert AccountMismatch(account, msg.sender);
+        address asset = Currency.unwrap(market.collateral);
+        if (amount == type(uint256).max) amount = uint256(comet.collateralBalanceOf(account, asset));
         calls = new Call[](1);
-        calls[0] = Call({
-            value: 0, data: abi.encodeCall(IComet.withdrawTo, (receiver, Currency.unwrap(market.collateral), amount))
-        });
+        calls[0] = Call({value: 0, data: abi.encodeCall(IComet.withdrawTo, (receiver, asset, amount))});
     }
 
     /// @inheritdoc ILendingAdapter

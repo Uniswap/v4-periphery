@@ -77,6 +77,9 @@ interface ILendingAdapter {
     /// @param account The MarginAccount whose collateral is being withdrawn; used as `onBehalf`.
     /// @param market The market key identifying the target lending market.
     /// @param amount The amount of collateral to withdraw, in the collateral token's native decimals.
+    ///        `type(uint256).max` withdraws the account's whole balance of the asset: Aave v3 treats it
+    ///        so natively, and the Compound v3 and Morpho adapters resolve it to the balance at encode
+    ///        time.
     /// @param receiver The address that will receive the withdrawn collateral. The account enforces
     ///        that this is the manager or owner before executing.
     /// @return calls The calls the account performs, in order, against `lendingProtocol()`.

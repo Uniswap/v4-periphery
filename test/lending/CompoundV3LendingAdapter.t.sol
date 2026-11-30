@@ -210,6 +210,15 @@ contract CompoundV3LendingAdapterTest is Test {
         assertEq(data, abi.encodeCall(IComet.withdrawTo, (stranger, address(uni), 100e18)));
     }
 
+    /// @dev Comet rejects `type(uint256).max` for a collateral withdrawal, so the encoder resolves it to
+    ///      the account's balance: a full-balance withdrawal empties the asset even after a third party
+    ///      supplied more of it to the account.
+    function test_encodeWithdrawCollateral_max_resolvesToBalance() public {
+        comet.setCollateralBalance(account, address(uni), 42e18);
+        Call[] memory calls = adapter.encodeWithdrawCollateral(account, market, type(uint256).max, stranger);
+        assertEq(calls[0].data, abi.encodeCall(IComet.withdrawTo, (stranger, address(uni), 42e18)));
+    }
+
     function test_encodeWithdrawCollateral_revertsOnAccountMismatch() public {
         vm.expectRevert(
             abi.encodeWithSelector(CompoundV3LendingAdapter.AccountMismatch.selector, stranger, address(this))

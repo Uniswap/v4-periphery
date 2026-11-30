@@ -88,12 +88,16 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     /// @inheritdoc ILendingAdapter
     /// @dev Encodes `IMorphoBase.withdrawCollateral` with `onBehalf = account` and
     ///      `receiver = receiver`. The `receiver` is validated by `MarginAccount` before executing.
+    ///      `type(uint256).max` resolves to the account's collateral in the market at encode time,
+    ///      matching its full-balance meaning on Aave v3 and the Compound v3 adapter (Morpho itself
+    ///      would revert on it).
     function encodeWithdrawCollateral(address account, Market calldata market, uint256 amount, address receiver)
         external
         view
         returns (Call[] memory calls)
     {
         MarketParams memory marketParams = _resolve(market);
+        if (amount == type(uint256).max) amount = uint256(morpho.position(marketParams.id(), account).collateral);
         calls = new Call[](1);
         calls[0] = Call({
             value: 0, data: abi.encodeCall(IMorphoBase.withdrawCollateral, (marketParams, amount, account, receiver))

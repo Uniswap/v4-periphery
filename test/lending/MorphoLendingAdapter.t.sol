@@ -349,6 +349,15 @@ contract MorphoLendingAdapterTest is Test {
         assertEq(calls.length, 0, "debt-free repay must be an empty no-op");
     }
 
+    /// @dev `type(uint256).max` withdraws the account's whole collateral, resolved at encode time, so
+    ///      a third party's top-up before the call cannot leave part of it behind.
+    function test_encodeWithdrawCollateral_max_resolvesToBalance() public {
+        _create();
+        morpho.setPosition(marketParams.id(), account, Position({supplyShares: 0, borrowShares: 0, collateral: 5e18}));
+        Call[] memory calls = adapter.encodeWithdrawCollateral(account, market, type(uint256).max, account);
+        assertEq(calls[0].data, abi.encodeCall(IMorphoBase.withdrawCollateral, (marketParams, 5e18, account, account)));
+    }
+
     // ---- reads ----
 
     function test_maxLtvWad_returnsMarketLltv() public {
