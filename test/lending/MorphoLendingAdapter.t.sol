@@ -349,6 +349,27 @@ contract MorphoLendingAdapterTest is Test {
         assertEq(calls.length, 0, "debt-free repay must be an empty no-op");
     }
 
+    /// @dev A strictly partial repay worth less than one borrow share would be taken by Morpho without
+    ///      burning any debt, so the encoder refuses it. The share price here is far above a new
+    ///      market's (1e30 assets over 1e6 shares).
+    function test_encodeRepay_partialBelowOneShare_reverts() public {
+        _create();
+        _seedBorrow(marketParams, account, 1e6, 1e30, 1e6);
+        vm.expectRevert(abi.encodeWithSelector(MorphoLendingAdapter.RepayBelowOneShare.selector, 1e18));
+        adapter.encodeRepay(account, market, 1e18);
+    }
+
+    /// @dev The same high share price still encodes a partial repay that burns at least one share.
+    function test_encodeRepay_partialAtOneShare_usesAssets() public {
+        _create();
+        _seedBorrow(marketParams, account, 1e6, 1e30, 1e6);
+        // toSharesDown(1e24) = 1e24 * (1e6 + 1e6) / (1e30 + 1) = 1
+        Call[] memory calls = adapter.encodeRepay(account, market, 1e24);
+        (uint256 assets, uint256 shares,) = this.decodeRepay(calls[0].data);
+        assertEq(assets, 1e24);
+        assertEq(shares, 0);
+    }
+
     /// @dev `type(uint256).max` withdraws the account's whole collateral, resolved at encode time, so
     ///      a third party's top-up before the call cannot leave part of it behind.
     function test_encodeWithdrawCollateral_max_resolvesToBalance() public {

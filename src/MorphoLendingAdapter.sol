@@ -5,6 +5,7 @@ import {IMorpho, IMorphoBase, MarketParams} from "morpho-blue/interfaces/IMorpho
 import {IOracle} from "morpho-blue/interfaces/IOracle.sol";
 import {MarketParamsLib} from "morpho-blue/libraries/MarketParamsLib.sol";
 import {MorphoBalancesLib} from "morpho-blue/libraries/periphery/MorphoBalancesLib.sol";
+import {SharesMathLib} from "morpho-blue/libraries/SharesMathLib.sol";
 import {Math} from "openzeppelin-contracts/contracts/utils/math/Math.sol";
 
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -37,6 +38,7 @@ import {PositionData} from "./types/PositionData.sol";
 contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     using MarketParamsLib for MarketParams;
     using MorphoBalancesLib for IMorpho;
+    using SharesMathLib for uint256;
 
     // Morpho oracle price scale: price() quotes 1 collateral asset in loan token, scaled by 1e36.
     uint256 private constant ORACLE_PRICE_SCALE = 1e36;
@@ -50,6 +52,11 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     /// @dev Thrown when constructed with a zero Morpho address, which would make every encode and
     ///      read revert opaquely.
     error ZeroAddress();
+
+    /// @dev Thrown when a strictly partial repay is worth less than one borrow share. Morpho rounds the
+    ///      assets down to shares, so the repay would take the tokens and burn no debt.
+    /// @param amount The requested repay, in the debt token's native decimals.
+    error RepayBelowOneShare(uint256 amount);
 
     /// @param morpho_ The Morpho Blue singleton this adapter routes to.
     constructor(IMorpho morpho_) {
@@ -130,7 +137,11 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     ///        account's exact borrow shares. `expectedBorrowAssets` rounds up, so repaying it as assets
     ///        would convert to more shares than the account holds and underflow; the share path repays
     ///        in full with no interest dust.
-    ///      A strictly partial repay encodes `IMorphoBase.repay` with `assets = amount`, `shares = 0`.
+    ///      A strictly partial repay encodes `IMorphoBase.repay` with `assets = amount`, `shares = 0`,
+    ///      and reverts `RepayBelowOneShare` when `amount` converts to zero borrow shares at the
+    ///      market's accrued totals, which Morpho would accept while burning no debt. A new market's
+    ///      share is worth a millionth of a wei, so this only bites once the share price has grown
+    ///      more than a million-fold.
     function encodeRepay(address account, Market calldata market, uint256 amount)
         external
         view
@@ -140,12 +151,21 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
         uint256 shares = uint256(morpho.position(marketParams.id(), account).borrowShares);
         if (shares == 0) return new Call[](0);
         calls = new Call[](1);
-        if (amount == type(uint256).max || amount >= morpho.expectedBorrowAssets(marketParams, account)) {
-            // full repay: burn the account's entire borrow share balance (assets resolved by Morpho)
-            calls[0] = Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, 0, shares, account, ""))});
-        } else {
-            calls[0] = Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, amount, 0, account, ""))});
+        if (amount != type(uint256).max) {
+            // the same accrued totals Morpho's repay will use; the debt is what `expectedBorrowAssets`
+            // reports
+            (,, uint256 totalBorrowAssets, uint256 totalBorrowShares) = morpho.expectedMarketBalances(marketParams);
+            if (amount < shares.toAssetsUp(totalBorrowAssets, totalBorrowShares)) {
+                if (amount.toSharesDown(totalBorrowAssets, totalBorrowShares) == 0) {
+                    revert RepayBelowOneShare(amount);
+                }
+                calls[0] =
+                    Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, amount, 0, account, ""))});
+                return calls;
+            }
         }
+        // full repay: burn the account's entire borrow share balance (assets resolved by Morpho)
+        calls[0] = Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, 0, shares, account, ""))});
     }
 
     /// @inheritdoc ILendingAdapter
