@@ -586,6 +586,33 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
         assertEq(IERC20(Currency.unwrap(collateral)).balanceOf(address(marginRouter)), 0, "router holds no collateral");
     }
 
+    /// @dev `decreasePosition` and `createAccount` ignore `msg.value` but are payable, so they can share a
+    ///      `multicall` batch with a native-funded call (every element sees the batch's value).
+    function test_multicall_withValue_acceptsCreateAccountAndDecrease() public {
+        address account = _open(1 ether, 2 ether);
+        protocol.setDebt(account, 0);
+        bytes[] memory calls = new bytes[](2);
+        calls[0] = abi.encodeCall(IMarginRouter.createAccount, (address(this), 1));
+        calls[1] = abi.encodeCall(
+            IMarginRouter.decreasePosition,
+            (IMarginRouter.DecreaseParams({
+                    debtToRepay: type(uint256).max,
+                    maxLtvAfter: Ltv.wrap(0),
+                    adapter: adapter,
+                    market: market,
+                    maxCollateralIn: 0,
+                    universalRouter: ur,
+                    routeCommands: "",
+                    routeInputs: new bytes[](0),
+                    subId: 0,
+                    deadline: block.timestamp + 1
+                }))
+        );
+        marginRouter.multicall{value: 1 wei}(calls);
+        assertGt(marginRouter.accountOf(address(this), 1).code.length, 0, "sub-account 1 deployed");
+        assertEq(protocol.collateralOf(account), 0, "position closed");
+    }
+
     function _closeZeroDebt() internal {
         marginRouter.decreasePosition(
             IMarginRouter.DecreaseParams({

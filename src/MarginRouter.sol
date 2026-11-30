@@ -145,6 +145,7 @@ contract MarginRouter is
     ///      and assert different things afterward, so each has its own linear path.
     function decreasePosition(DecreaseParams calldata params)
         external
+        payable
         isNotLocked
         checkDeadline(params.deadline)
         returns (address account)
@@ -413,6 +414,7 @@ contract MarginRouter is
     ///      account is this router.
     function createAccount(address owner, uint256 subId)
         public
+        payable
         override(IMarginRouter, MarginAccountFactory)
         returns (address)
     {

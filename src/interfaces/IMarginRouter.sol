@@ -459,7 +459,11 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     ///      who named it, and nothing else. Vet the adapter as you vet the market.
     /// @param params See `DecreaseParams`.
     /// @return account The caller's MarginAccount.
-    function decreasePosition(DecreaseParams calldata params) external returns (address account);
+    /// @dev Payable only so it can sit in a `multicall` batch that carries native value for another
+    ///      call: `multicall` delegatecalls every element with the batch's `msg.value`. This function
+    ///      never reads `msg.value`, and native value sent to it directly stays on the router, where a
+    ///      later plan can sweep it.
+    function decreasePosition(DecreaseParams calldata params) external payable returns (address account);
 
     /// @notice Adds collateral to the caller's position without changing debt, deploying their
     ///         MarginAccount if needed. Collateral is pulled via Permit2, or sent as native ETH
@@ -559,5 +563,9 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     /// @param owner The account owner baked into the clone.
     /// @param subId The sub-account index.
     /// @return account The deployed (or already-existing) account address.
-    function createAccount(address owner, uint256 subId) external returns (address account);
+    /// @dev Payable only so it can sit in a `multicall` batch that carries native value for another
+    ///      call: `multicall` delegatecalls every element with the batch's `msg.value`. This function
+    ///      never reads `msg.value`, and native value sent to it directly stays on the router, where a
+    ///      later plan can sweep it.
+    function createAccount(address owner, uint256 subId) external payable returns (address account);
 }
