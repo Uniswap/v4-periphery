@@ -115,9 +115,10 @@ contract MarginRouter is
         uint256 collateralBought;
         (account, debtBefore, collateralBought) = _increase(params);
         // best-effort rich event: a venue read that reverts (oracle downtime) must not roll back the
-        // completed increase, and the PositionUpdated snapshots emitted inside the unlock already
-        // carry the resulting state. The debt delta saturates at zero because a permissionless
-        // onBehalf repay landing inside the transaction can leave the debt below its start.
+        // completed increase. The PositionUpdated snapshots inside the unlock come from the same kind
+        // of read, so they are skipped too while it fails. The debt delta saturates at zero because a
+        // permissionless onBehalf repay landing inside the transaction can leave the debt below its
+        // start.
         (bool read, PositionData memory position) = _readPosition(params.adapter, params.market, account);
         if (read) {
             emit PositionIncreased(
@@ -252,9 +253,10 @@ contract MarginRouter is
         uint256 residual = _returnCollateralGain(params.market.collateral, balanceBefore);
 
         // best-effort rich event: a venue read that reverts (oracle downtime) must not roll back the
-        // completed decrease, and the PositionUpdated snapshots emitted inside the unlock already
-        // carry the resulting state. The collateral delta saturates at zero because a permissionless
-        // onBehalf supply landing inside the transaction can leave the collateral above its start.
+        // completed decrease. The PositionUpdated snapshots inside the unlock come from the same kind
+        // of read, so they are skipped too while it fails. The collateral delta saturates at zero
+        // because a permissionless onBehalf supply landing inside the transaction can leave the
+        // collateral above its start.
         (bool read, PositionData memory position) = _readPosition(params.adapter, params.market, account);
         if (read) {
             emit PositionDecreased(

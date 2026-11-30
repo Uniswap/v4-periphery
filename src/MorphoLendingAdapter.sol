@@ -46,7 +46,8 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     uint256 private constant MARKET_DATA_LENGTH = 96;
 
     /// @notice The Morpho Blue singleton. The single call target for every market this adapter
-    ///         routes. All `encode*` functions return this address as `target`.
+    ///         routes: `lendingProtocol()` returns it, and the account runs every encoded call
+    ///         against it.
     IMorpho public immutable morpho;
 
     /// @dev Thrown when constructed with a zero Morpho address, which would make every encode and
@@ -274,7 +275,9 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     }
 
     /// @notice Decodes a market key into `MarketParams` without checking the market exists. The
-    ///         caller checks `data.length` first, so `abi.decode` cannot revert here.
+    ///         caller checks `data.length` first, but `abi.decode` still reverts on a key whose
+    ///         address word does not fit in 160 bits, so `isSupportedMarket` reverts on such a key
+    ///         rather than returning false.
     /// @param market The market key to decode.
     /// @return The Morpho market parameters the key describes.
     function _params(Market memory market) internal pure returns (MarketParams memory) {

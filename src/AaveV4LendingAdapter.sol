@@ -66,9 +66,8 @@ contract AaveV4LendingAdapter is ILendingAdapter, PositionAmountResolver {
     // `Market.data` is abi.encode(uint256 collateralReserveId, uint256 debtReserveId): two words.
     uint256 private constant MARKET_DATA_LENGTH = 64;
 
-    /// @notice The Aave v4 Spoke this adapter routes to. The single call target for every market;
-    ///         all `encode*` functions return this address as `target` and `lendingProtocol()`
-    ///         returns it.
+    /// @notice The Aave v4 Spoke this adapter routes to. The single call target for every market:
+    ///         `lendingProtocol()` returns it, and the account runs every encoded call against it.
     ISpoke public immutable spoke;
 
     /// @dev Thrown when the Spoke is the zero address at construction.
@@ -250,9 +249,10 @@ contract AaveV4LendingAdapter is ILendingAdapter, PositionAmountResolver {
     /// @dev Composes the account's supplied/borrowed amounts with a single account-level
     ///      `getUserAccountData` read, so the health factor is the Spoke's own value (which
     ///      incorporates the position's risk premium and dynamic config) rather than a re-derivation.
-    ///      `maxLtv` and `currentLtv` are account-level (Spoke-scoped): they equal the position's
-    ///      values only when the account holds a single position on this Spoke (one position per
-    ///      `subId`); see the contract-level notes.
+    ///      `maxLtv` is per reserve: the collateral reserve's collateral factor, what `maxLtvWad`
+    ///      returns. `currentLtv` and the health factor are account-level (Spoke-scoped): they equal
+    ///      the position's values only when the account holds a single position on this Spoke (one
+    ///      position per `subId`); see the contract-level notes.
     function describePosition(address account, Market calldata market)
         external
         view

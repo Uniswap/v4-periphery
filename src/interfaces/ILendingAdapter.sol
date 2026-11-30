@@ -51,8 +51,10 @@ interface ILendingAdapter {
     function lendingProtocol() external view returns (address);
 
     /// @notice Whether the adapter can route `market` to a live venue market: `data` decodes and the
-    ///         venue has the market it names. The non-reverting form of the check every encode and
-    ///         read performs, for offchain validation before a transaction is built.
+    ///         venue has the market it names. The boolean form of the check every encode and read
+    ///         performs, for offchain validation before a transaction is built. A malformed key can
+    ///         still make it revert rather than return false (on Morpho, an address word of
+    ///         `Market.data` that does not fit in 160 bits fails to decode).
     /// @param market The market key to check.
     /// @return True if the key is routable; false otherwise.
     function isSupportedMarket(Market calldata market) external view returns (bool);

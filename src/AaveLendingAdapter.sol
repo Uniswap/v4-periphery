@@ -34,10 +34,10 @@ import {PositionData} from "./types/PositionData.sol";
 ///           can repoint it to a new, non-proxied address, and caching would strand the adapter on a
 ///           deregistered provider (this adapter has no setter and is not upgradeable).
 ///         - The adapter only encodes calls; it never holds funds or moves tokens. The executing
-///           `MarginAccount` performs a regular call (never a delegatecall) and validates the `to` it
-///           is handed, but it does not decode this calldata, so THIS ADAPTER is what guarantees the
-///           target is `lendingProtocol()`, the value is zero, `onBehalfOf` is the account, and a
-///           withdrawal's `to` is the passed `receiver`.
+///           `MarginAccount` performs a regular call (never a delegatecall) against
+///           `lendingProtocol()` and validates the `to` it is handed, but it does not decode this
+///           calldata, so THIS ADAPTER is what guarantees the value is zero, `onBehalfOf` is the
+///           account, and a withdrawal's `to` is the passed `receiver`.
 ///         - Aave's `borrow` has no receiver: it delivers the borrowed asset to the caller (the
 ///           account), which forwards it to the validated receiver. `withdraw` honors its `to`
 ///           recipient and `repay` is encoded directly. Only variable-rate debt is used.
@@ -66,8 +66,9 @@ contract AaveLendingAdapter is ILendingAdapter, PositionAmountResolver {
     uint256 private constant VARIABLE_RATE = 2;
 
     /// @notice The Aave v3 Pool, resolved from the addresses provider at construction. The single
-    ///         call target for every market this adapter routes. All `encode*` functions return this
-    ///         address as `target`. The Pool is a proxy with a stable address, so caching it is safe.
+    ///         call target for every market this adapter routes: `lendingProtocol()` returns it, and
+    ///         the account runs every encoded call against it. The Pool is a proxy with a stable
+    ///         address, so caching it is safe.
     IPool public immutable pool;
 
     /// @notice The Aave v3 PoolAddressesProvider. The protocol data provider is resolved from it on

@@ -37,10 +37,10 @@ import {PositionData} from "./types/PositionData.sol";
 ///           `debt == baseToken` check runs on every call, so a key naming a collateral asset as the
 ///           debt can never turn `encodeBorrow` into a withdrawal.
 ///         - The adapter only encodes calls; it never holds funds or moves tokens. The executing
-///           `MarginAccount` performs a regular call (never a delegatecall) and validates the `to` it
-///           is handed, but it does not decode this calldata, so THIS ADAPTER is what guarantees the
-///           target is `lendingProtocol()`, the value is zero, the Comet acts on the account's own
-///           balances, and a withdrawal's recipient is the passed `receiver`.
+///           `MarginAccount` performs a regular call (never a delegatecall) against
+///           `lendingProtocol()` and validates the `to` it is handed, but it does not decode this
+///           calldata, so THIS ADAPTER is what guarantees the value is zero, the Comet acts on the
+///           account's own balances, and a withdrawal's recipient is the passed `receiver`.
 ///         - Comet's `withdraw`/`withdrawTo` operate on the caller's own account, so `account` must be
 ///           the caller for withdraw-collateral (asserted via `AccountMismatch`); the `MarginAccount`
 ///           always passes its own address.
@@ -64,8 +64,8 @@ import {PositionData} from "./types/PositionData.sol";
 ///           assets stay listed with a zero cap), not the escape hatch.
 /// @custom:security-contact security@uniswap.org
 contract CompoundV3LendingAdapter is ILendingAdapter, PositionAmountResolver {
-    /// @notice The Comet instance this adapter routes to. The single call target for every market;
-    ///         all `encode*` functions return this address as `target`.
+    /// @notice The Comet instance this adapter routes to. The single call target for every market:
+    ///         `lendingProtocol()` returns it, and the account runs every encoded call against it.
     IComet public immutable comet;
 
     /// @notice The Comet's single borrowable base token, cached at construction. Every routable
@@ -163,10 +163,13 @@ contract CompoundV3LendingAdapter is ILendingAdapter, PositionAmountResolver {
     }
 
     /// @inheritdoc ILendingAdapter
-    /// @dev Encodes `IComet.withdraw(baseToken, amount)`: withdrawing the base with no base supply
-    ///      draws a borrow, delivered to `msg.sender` (the account), which forwards it to the receiver
-    ///      it validates. `market.debt` is the Comet's base by construction (`_resolve` enforces it on
-    ///      this very call).
+    /// @dev Encodes `IComet.withdraw(baseToken, amount)`, delivered to `msg.sender` (the account),
+    ///      which forwards it to the receiver it validates. Comet nets the withdrawal against any base
+    ///      supply the account holds first and borrows only the rest, and that net borrow must reach
+    ///      the Comet's `baseBorrowMin` or the call reverts `BorrowTooSmall`. Anyone can `supplyTo`
+    ///      base into the account, and an `absorb` leaves the liquidated owner's remaining equity as a
+    ///      base supply, so an account can hold one without its owner acting. `market.debt` is the
+    ///      Comet's base by construction (`_resolve` enforces it on this very call).
     function encodeBorrow(address account, Market calldata market, uint256 amount)
         external
         view

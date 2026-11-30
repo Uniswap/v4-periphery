@@ -86,7 +86,11 @@ library MarginActions {
     ///         input currency then equals exactly what the route cost, so a downstream borrow/settle
     ///         nets via `OPEN_DELTA` exactly as a native v4 swap would. A route should return its
     ///         unspent input to the router (`MSG_SENDER`); in a plan that has no active account yet
-    ///         (before `SET_ACCOUNT`) it must. `maxIn` of `type(uint160).max` is rejected. Decoded
+    ///         (before `SET_ACCOUNT`) it must. A balance the route leaves on the Universal Router itself
+    ///         (for example the excess of an exact-input leg that funds an exact-output leg) is
+    ///         neither counted nor protected: anyone can take it through the Universal Router's
+    ///         public `SWEEP`, so a route must leave nothing there. `maxIn` of `type(uint160).max` is
+    ///         rejected. Decoded
     ///         with `MarginCalldataDecoder.decodeRouteSwap`.
     uint256 internal constant ROUTE_SWAP = 0x39;
 
