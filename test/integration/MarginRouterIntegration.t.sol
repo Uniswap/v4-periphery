@@ -739,6 +739,34 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
         assertEq(count, 1, "exactly one terminal snapshot");
     }
 
+    /// @dev An underwater close whose route spends more collateral than the position releases would pay
+    ///      the difference from a balance the router already held. The decrease reverts with a named
+    ///      error instead of an arithmetic panic.
+    function test_closeLong_routeOverspendingPosition_revertsCollateralBelowSnapshot() public {
+        address account = _open(1 ether, 2 ether);
+        // the router holds someone else's collateral, and the debt now exceeds the 3 ether collateral
+        MockERC20(Currency.unwrap(collateral)).transfer(address(marginRouter), 2 ether);
+        protocol.setDebt(account, 3.5 ether);
+
+        (bytes memory cmds, bytes[] memory ins) =
+            buildV4ExactOutRoute(poolKey, collateral, debt, 3.5 ether, 5 ether, account);
+        vm.expectPartialRevert(IMarginRouter.CollateralBelowSnapshot.selector);
+        marginRouter.decreasePosition(
+            IMarginRouter.DecreaseParams({
+                debtToRepay: type(uint256).max,
+                maxLtvAfter: Ltv.wrap(0),
+                adapter: adapter,
+                market: market,
+                maxCollateralIn: 5 ether,
+                universalRouter: ur,
+                routeCommands: cmds,
+                routeInputs: ins,
+                subId: 0,
+                deadline: block.timestamp + 1
+            })
+        );
+    }
+
     function test_closeLong_doesNotSweepDonatedBalance() public {
         address account = _open(1 ether, 2 ether);
 

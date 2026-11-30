@@ -128,6 +128,14 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     ///      which also makes a node's gas estimate cover the read.
     error GasLimitTooLow();
 
+    /// @dev Thrown when a decrease leaves the router holding less collateral than before its unlock:
+    ///      the route spent more collateral than the position released and the router covered the
+    ///      difference from a balance it already held (for example tokens a third party sent it).
+    ///      That balance is not the caller's to spend, so the decrease reverts.
+    /// @param balanceBefore The router's collateral balance before the unlock.
+    /// @param balanceAfter The router's collateral balance after it.
+    error CollateralBelowSnapshot(uint256 balanceBefore, uint256 balanceAfter);
+
     // -------------------------------------------------------------------------
     // Events
     // -------------------------------------------------------------------------

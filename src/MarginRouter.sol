@@ -343,7 +343,9 @@ contract MarginRouter is
     /// @param balanceBefore The router's collateral balance before the unlock.
     /// @return residual The amount returned to the caller.
     function _returnCollateralGain(Currency collateral, uint256 balanceBefore) private returns (uint256 residual) {
-        residual = collateral.balanceOfSelf() - balanceBefore;
+        uint256 balanceAfter = collateral.balanceOfSelf();
+        if (balanceAfter < balanceBefore) revert CollateralBelowSnapshot(balanceBefore, balanceAfter);
+        residual = balanceAfter - balanceBefore;
         if (residual > 0) collateral.transfer(msgSender(), residual);
     }
 
