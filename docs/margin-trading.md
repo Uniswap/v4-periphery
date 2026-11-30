@@ -195,8 +195,11 @@ approximately price-independent in token-ratio terms:
 LTV ≈ collateralToBuy / totalCollateral = (L - 1) / L
 ```
 
-So 2x ≈ 50% LTV, 3x ≈ 67% LTV, 4x ≈ 75% LTV. The lending market enforces its own maximum
-(liquidation LTV, `maxLtvWad`) at borrow time, so an open that would exceed it reverts. Both flows
+So 2x ≈ 50% LTV, 3x ≈ 67% LTV, 4x ≈ 75% LTV. The lending market enforces its own borrow limit at
+borrow time, so an open that would exceed it reverts. That limit is not always `maxLtvWad`: Aave v3 gates
+a borrow on the account's weighted `ltv` and Compound v3 on the asset's `borrowCollateralFactor`, both
+below the liquidation threshold or factor that `maxLtvWad` returns, so an open sized just under
+`maxLtvWad` reverts on those venues. Size opens against the venue's borrow limit. Both flows
 also accept a caller-supplied `maxLtvAfter` bound on the resulting LTV, asserted after the position
 settles: it is optional on `increasePosition` (zero skips the check, so callers relying only on
 `maxDebtIn` are unaffected) and mandatory on a partial `decreasePosition` (a zero bound there reverts
@@ -241,6 +244,16 @@ a loss budget that adverse inclusion can spend in full. The flash-take is capped
 the PoolManager's balance of the input token, so a cap above that inventory still bounds the route, but
 a route that needs more than the inventory fails; size it as a realistic slippage cap, not an
 arbitrary large value.
+- **Every routed swap draws its input from the PoolManager, whatever pools the route trades through.**
+An increase flash-takes the debt token and a decrease or close flash-takes the collateral token, even
+when the route swaps only through Uniswap v2 or v3. A position opened through a v2 or v3 route in a
+market whose collateral the PoolManager holds little of can therefore not be decreased or closed through
+`decreasePosition` once the route needs more collateral than the PoolManager holds. Offer only markets
+whose collateral and debt tokens the PoolManager holds in depth (read each token's `balanceOf` on the
+PoolManager), and before an open check that the PoolManager's collateral balance covers the collateral a
+close would sell. A position caught this way still exits without the swap: repay from the wallet with an
+`execute` plan (`PULL_TO_ACCOUNT` of the debt token, then `ACCOUNT_REPAY` and
+`ACCOUNT_WITHDRAW_COLLATERAL`, as in §8.1's repay-only plan), or act through the owner escape hatch.
 - Any per-hop price bound (e.g. v4's `minHopPriceX36`) is encoded **inside your route**, not passed as a
 separate param.
 - **Route postcondition: unspent input returns to the margin router.** The router measures what your
@@ -254,7 +267,11 @@ a route sends to the active account is swept back to the router and credited (th
 account's balance of the input before and after the route and moves only the in-route increase, so a
 balance the account already held is never touched), but the `MSG_SENDER` shape is the documented one,
 and in an `execute` plan that runs `ROUTE_SWAP` before `SET_ACCOUNT` there is no active account, so
-nothing is repatriated there.
+nothing is repatriated there. **Leave nothing on the Universal Router.** The router counts only what
+comes back to it or the account; a balance the route leaves on the Universal Router itself (for example
+the excess of an exact-input leg that pays an exact-output leg) is lost to whoever calls the Universal
+Router's public `SWEEP` next. Pay each leg by pulling from the margin router only what it spends (as
+`SETTLE` with an explicit amount does), and send any other leftover token to the account.
 - **A route that consumes no input funds nothing.** The curated increase borrows, and the partial
 decrease withdraws, exactly what the swap owed the pool. A route that delivers its output at zero cost
 (a free fill, or a swap paid by input that already sat on the Universal Router and came back with the
@@ -323,7 +340,7 @@ set (swap / settle / take, and `SWEEP` / `WRAP` / `UNWRAP`) plus the margin opco
 | `SET_ACCOUNT(subId)`         | Bind the active account for subsequent account-scoped actions. Derived from the authenticated caller and `subId`, never from calldata. May appear multiple times (multi-sub-account plans). |
 | `PULL_TO_ACCOUNT(currency, amount, payerIsUser)` | Move a token into the active account: pulled from the caller via Permit2 (`payerIsUser = true`) or from the router's own balance (`false`). Enables repay-from-wallet and native equity (`WRAP` first, then pull from the router's balance). The currency is not inspected; see item 5 below for native value and addresses without code. |
 | `ACCOUNT_SUPPLY_COLLATERAL` / `ACCOUNT_BORROW` | Supply/borrow on the active account with the encoded (caller-chosen) adapter and market. |
-| `ACCOUNT_WITHDRAW_COLLATERAL` / `ACCOUNT_REPAY` / `ACCOUNT_SWEEP` | Withdraw/repay/sweep on the active account. An `ACCOUNT_SWEEP` of `address(0)` moves native value, the account's only native exit. |
+| `ACCOUNT_WITHDRAW_COLLATERAL` / `ACCOUNT_REPAY` / `ACCOUNT_SWEEP` | Withdraw/repay/sweep on the active account. A withdrawal of `type(uint256).max` empties the account's balance of the collateral on Aave v3 (natively), Compound v3 and Morpho (the adapter resolves it to the balance at encode time, so a third party's top-up cannot leave dust behind). A strictly partial Morpho repay worth less than one borrow share reverts `RepayBelowOneShare`. An `ACCOUNT_SWEEP` of `address(0)` moves native value, the account's only native exit. |
 | `ROUTE_SWAP(universalRouter, input, maxIn, commands, inputs)` | Route a swap through the caller-supplied `universalRouter` (a Universal Router 2.3.0+, called through `executeNested`; must be non-zero, else `UniversalRouterNotSet`) across v2/v3/v4: flash-take up to `maxIn` of `input` (never more than the PoolManager holds), fund UR via a scoped Permit2 allowance, run the caller-built UR `commands`/`inputs` (which must deliver the output to the active account and self-settle), then settle the unspent take. The spend is what Permit2 pulled from the router (`maxIn` minus the allowance left); input that came back to the router during the call is credited against it, capped at the spend so the delta never turns positive, and any pre-existing router balance is left untouched. **Postcondition: unspent input must return to the margin router in the input currency**; a WETH-through-native route must wrap its change to `MSG_SENDER` (`WRAP_ETH(MSG_SENDER, CONTRACT_BALANCE)`), not to the account. If a route sends its change to the active account anyway, the router sweeps the in-route rise of the account's `input` balance back and credits it; with no active account (a `ROUTE_SWAP` before `SET_ACCOUNT`) nothing is repatriated. Reverts `UniversalRouterDeltaNotZero` if the Universal Router already owes the pool in `input`, and `UnboundedRouteAllowance` for `maxIn == type(uint160).max`. Leaves the same net delta a native v4 swap would, so a following `ACCOUNT_BORROW`/`SETTLE` nets via `OPEN_DELTA`. |
 | `ASSERT_HEALTH(adapter, market, maxLtv)` / `ASSERT_ACCOUNT_BALANCE(currency, minAmount)` | Opt-in guards; encode them yourself. `ASSERT_ACCOUNT_BALANCE` checks the active account's ABSOLUTE balance is at least `minAmount`: a floor any pre-existing balance counts toward, not a fill delta; see the note below on getting a delta guarantee from it. |
 
@@ -355,13 +372,17 @@ value to the account, which holds it until the owner sweeps it (no adapter takes
 and a currency with no code on the Permit2 path moves nothing while the pull succeeds, because
 Permit2 does not check for code, so a mistyped token address fails only at the next action that
 needs the balance. Wrap native value to WETH before anything a venue will use.
-6. **Events.** Every position mutation (supply, withdraw, borrow, repay) on every router path,
-including inside an `execute` plan and on the unlock-free paths (`addCollateral` and the zero-debt
-swap-free close), emits a `PositionUpdated` snapshot with the market key (`collateral`, `debt`, `marketData`) and the
-account's resulting collateral, debt, LTV, max LTV, and health factor, so an indexer can reconstruct
-positions from router logs alone (take the last `PositionUpdated` per
-`(account, collateral, debt, marketData)` in a transaction as the resulting state). Mutations made through the owner escape hatch (calling the
-`MarginAccount` directly) bypass the router and emit no snapshot. `execute` plans also emit the account-level delta events
+6. **Events.** Every router supply, withdraw, borrow, and repay, including inside an `execute` plan and
+on the unlock-free paths (`addCollateral` and the zero-debt swap-free close), emits a `PositionUpdated`
+snapshot with the adapter, the market key (`collateral`, `debt`, `marketData`) and the account's
+resulting collateral, debt, LTV, max LTV, and health factor (take the last `PositionUpdated` per
+`(account, adapter, collateral, debt, marketData)` in a transaction as the resulting state). Every
+amount in it is the named adapter's report, and the adapter is the caller's choice, so accept position
+events only from adapter deployments you trust. The log is best-effort and not a complete record:
+an `ACCOUNT_SWEEP` or `PULL_TO_ACCOUNT` of a venue receipt token (an aToken, the Comet token) changes
+the position without a snapshot, mutations made through the owner escape hatch (calling the
+`MarginAccount` directly) bypass the router, and liquidations and third-party on-behalf supplies or
+repays happen at the venue. `execute` plans also emit the account-level delta events
 (`CollateralSupplied`, `Borrowed`, `Repaid`, `Swept`, `AccountCreated`). Only the curated entry
 points additionally emit the richer `PositionIncreased`/`PositionDecreased`/`CollateralAdded` events
 that fold the per-operation deltas and resulting snapshot into one log. Every one of these reads is
@@ -710,9 +731,10 @@ close is sent to your contract.
 native-ETH position calls in one `multicall` — `msg.value` is shared and the second wrap would
 revert.
 - `multicall` delegatecalls every leg with the batch's `msg.value`, so a `multicall` that carries value may
-contain only payable legs: `increasePosition`, `addCollateral`, and `execute`. `decreasePosition` is
-nonpayable by design and reverts inside a value-carrying batch; batch it value-free (for example with
-WETH equity via Permit2) or send it separately.
+contain only payable legs. Every position entry point is payable (`increasePosition`, `addCollateral`,
+`execute`, `decreasePosition`) and so is `createAccount`, so a decrease or an account deploy can share a
+batch with a native-funded call. `decreasePosition` and `createAccount` never read `msg.value`; native
+value sent to them alone stays on the router, where the next caller can sweep it.
 - Markets are standard ERC-20 only (no fee-on-transfer or rebasing tokens). Permissioned tokens are not
 supported as market collateral or debt.
 - Curated flows present the margin router to the Universal Router as the swapper: inside the route,
@@ -994,6 +1016,16 @@ these reads are account-level (true for both the v3 and v4 adapters), keep one A
 `(owner, subId)` and use a distinct `subId` for each — co-locating two Aave markets under one account
 blends the reads and can break a later close/decrease (see §3.2).
 
+Anyone can supply an Aave v3 reserve on an account's behalf, and the first supply enables it as
+collateral, so a third party can plant dust of another reserve on the account (its address is
+predictable, so even before deployment). If Aave governance later sets that reserve's LTV to zero (how
+Aave retires a collateral, and what a freeze also does), Aave lets an account with debt withdraw only its
+zero-LTV collateral, so every partial `decreasePosition` reverts while the planted reserve stays enabled;
+a full close is unaffected. The adapter does not scan the account's reserves. The owner lifts the block
+by disabling the planted reserve as collateral (`setUserUseReserveAsCollateral(asset, false)` through
+the owner escape hatch) or by withdrawing it, which Aave does not allow while that reserve is paused.
+`getUserConfiguration(account)` shows which reserves are enabled.
+
 `AaveV4LendingAdapter` targets Aave v4's **hub-and-spoke** architecture and is constructed against a
 single **Spoke** (`constructor(ISpoke spoke)`); the Spoke is `lendingProtocol()` and
 the call target for every market it routes. To serve a second Spoke, deploy a second adapter instance
@@ -1016,7 +1048,12 @@ borrow. When the account has no debt in the debt reserve and the withdrawal empt
 reserve, `encodeWithdrawCollateral` encodes `setUsingAsCollateral(false)` before the `withdraw`, which
 makes the full close oracle-independent. Partial withdrawals are unchanged, so a partial
 `decreasePosition` still needs the oracle on v4: the Spoke prices the flagged reserve on any withdrawal
-that leaves collateral supplied.
+that leaves collateral supplied. A liquidation that seizes the whole collateral leaves the flag set
+(the Spoke does not clear it at a zero balance), and every later withdrawal on that account then prices
+the old reserve too, so an outage of its price source blocks closes and decreases of any new position
+in the same account. Do not reuse a `subId` after a liquidation on Aave v4; open the next position under
+a fresh one, or first clear the old flag with `setUsingAsCollateral(reserveId, false, account)` through
+the owner escape hatch.
 - **Premium-inclusive debt.** v4 debt is drawn debt plus accrued premium; `positionOf` and the
 full-repay path read `getUserTotalDebt`, and the router's close swap is sized off that figure.
 - **`maxLtvWad`** reads the collateral reserve's `collateralFactor` from the reserve's newest dynamic
@@ -1110,9 +1147,16 @@ works). `maxLtvWad` surfaces only the liquidate factor, so size partial decrease
 - **Base-asset supplies are out of scope.** A positive base balance (a Comet base supply) reads as
 `borrowBalanceOf == 0`, and the base token cannot be named as a market's collateral (every call
 rejects it with `MarketNotSupported`, since `getAssetInfoByAddress(base)` reverts), so the router cannot open, read, or unwind a
-base-supply position - it manages collateral-backed base borrows only. A base supply can only arise via
-an `execute` plan or a direct Comet call; unwind it the same way (an `execute` plan or the owner escape
-hatch).
+base-supply position - it manages collateral-backed base borrows only. A base supply can arise
+without the owner acting: anyone can `supplyTo` base into the account (its address is predictable), and
+an `absorb` (Comet's liquidation) keeps the owner's remaining equity as a base supply of the account.
+`positionOf` does not report it, so read `comet.balanceOf(account)` to find it, and withdraw it through
+an `execute` plan or the owner escape hatch. Until then a borrow nets against it: Comet pays the
+requested amount from the base supply first and borrows only the rest.
+- **Borrows have a venue minimum.** Comet rejects a borrow that leaves a net borrow below the Comet's
+`baseBorrowMin` (`BorrowTooSmall`). Because a borrow nets against any base supply, a first increase can
+revert even when its requested borrow clears the minimum, if a base supply on the account brings the net
+borrow under it. Read `baseBorrowMin()` when sizing small positions.
 
 Reads mirror the other adapters: `positionOf` returns `(collateralBalanceOf, borrowBalanceOf)`,
 `maxLtvWad` returns the collateral's **liquidate** collateral factor (Comet enforces the tighter
@@ -1426,11 +1470,11 @@ struct AddCollateralParams { // addCollateral
 | Function                                             | Access               | Notes                                 |
 | ---------------------------------------------------- | -------------------- | ------------------------------------- |
 | `increasePosition(IncreaseParams) payable`           | anyone               | own account; a second increase adds leverage |
-| `decreasePosition(DecreaseParams)`                   | anyone               | own account; partial delever or full close (`debtToRepay == max`) |
+| `decreasePosition(DecreaseParams) payable`           | anyone               | own account; partial delever or full close (`debtToRepay == max`) |
 | `addCollateral(AddCollateralParams) payable`         | anyone               | own account                           |
 | `execute(bytes unlockData, uint256 deadline) payable`| anyone               | own accounts; arbitrary plan (§4.1)   |
 | `accountOf(address owner, uint256 subId) view`       | anyone               | predicted account address             |
-| `createAccount(address owner, uint256 subId)`        | anyone               | deploys the deterministic account (idempotent) |
+| `createAccount(address owner, uint256 subId) payable`| anyone               | deploys the deterministic account (idempotent) |
 
 The router has no governance functions: no allowlist, no owner, and no admin surface.
 
@@ -1482,6 +1526,7 @@ listed Comet collateral asset. Its `lendingProtocol()` is the bound Comet.
 | router   | `UniversalRouterNotSet()`                                        | a `ROUTE_SWAP` (a curated swap or an `execute` route action) named the zero address as its Universal Router              |
 | router   | `UniversalRouterDeltaNotZero(Currency, int256)`                  | a `ROUTE_SWAP` started while the Universal Router already owed the pool in the route's input currency (left by an earlier action or a hook) |
 | router   | `UnboundedRouteAllowance()`                                      | a `ROUTE_SWAP` set `maxIn` to `type(uint160).max`, the one Permit2 allowance that is never decremented, so the spend could not be measured |
+| router   | `CollateralBelowSnapshot(uint256 balanceBefore, uint256 balanceAfter)` | a decrease left the router with less collateral than before its unlock: the route spent more than the position released and the router would have paid the rest from a balance that is not the caller's |
 | router   | `GasLimitTooLow()`                                               | a position read was reached with less than `POSITION_READ_GAS * 64 / 63 + POSITION_EVENT_GAS` gas left: the gas limit cannot fund the best-effort read and its events, which a node's estimate covers (§4.1, item 6) |
 | V4Router | `V4TooMuchRequested(uint256 maxAmountInRequested, uint256 amountRequested)` | an exact-output swap would consume more input than its maximum (a `maxDebtIn` / `maxCollateralIn` below the true swap cost on the curated flows) |
 | V4Router | `V4ExactOutputUnfilled(uint256 amountOutRequested, uint256 amountOutReceived)` | a native v4 exact-output swap (or hop) delivered less than requested, e.g. the pool ran dry before the price limit; exact output is all-or-nothing |
@@ -1493,18 +1538,22 @@ listed Comet collateral asset. Its `lendingProtocol()` is the bound Comet.
 | adapter (Compound) | `DebtNotBaseToken(Currency, address)`                  | an encode/read whose `debt` is not the bound Comet's base token                                                           |
 | adapter (all) | `ZeroAddress()`                                             | a required address is zero at construction (Morpho: the Morpho singleton; Aave v3: the resolved Pool or data provider; Aave v4: the Spoke; Compound: the Comet's base token) |
 | adapter (Aave v3/v4, Compound) | `AccountMismatch(address, address)`             | a withdraw was encoded for an account other than the caller (the account always passes its own address)                 |
+| adapter (Morpho) | `RepayBelowOneShare(uint256)`                         | a strictly partial repay is worth less than one borrow share, so Morpho would take it without reducing the debt  |
 | adapter (Aave v4) | `ReserveMismatch(uint256, address, address)`         | an encode/read whose reserve id exists but its onchain `underlying` is not the currency named on that side of the key    |
 | adapter (Aave v4) | `HubMismatch(address, address)`                      | an encode/read whose collateral and debt reserves are on different Hubs (a single v4 position cannot span Hubs)          |
 
 
 ### Events
 
-`PositionUpdated` (a resulting-state snapshot emitted after every supply/withdraw/borrow/repay on
-every router path: curated flows, `execute` plans, and the unlock-free `addCollateral` / zero-debt
-close), `PositionIncreased`, `PositionDecreased` (a full close is a
-`PositionDecreased` with the position emptied), and `CollateralAdded` (router). `PositionIncreased`,
-`PositionDecreased`, and `PositionUpdated` carry the market key (`collateral`, `debt`, `marketData`) so
-two same-pair markets on one venue stay distinguishable. The adapters emit no events. Account events:
+`PositionUpdated` (a best-effort resulting-state snapshot emitted after every router
+supply/withdraw/borrow/repay: curated flows, `execute` plans, and the unlock-free `addCollateral` /
+zero-debt close; not after sweeps or pulls of venue receipt tokens, escape-hatch calls, or venue-side
+actions by third parties), `PositionIncreased`, `PositionDecreased` (a full close is a
+`PositionDecreased` with the position emptied), and `CollateralAdded` (router). All four name the
+`adapter` (indexed) whose reads fill them; the adapter is caller-chosen and unlisted, so accept them only
+for adapter deployments you trust. `PositionIncreased`, `PositionDecreased`, and `PositionUpdated` carry
+the market key (`collateral`, `debt`, `marketData`) so two same-pair markets on one venue stay
+distinguishable. The adapters emit no events. Account events:
 `CollateralSupplied`, `CollateralWithdrawn`, `Borrowed`,
 `Repaid`, `Swept` (account); `AccountCreated` (account factory). Indexers can key on `PositionUpdated`
 for resulting state uniformly across curated and `execute` paths; the `Position*` increase/decrease
