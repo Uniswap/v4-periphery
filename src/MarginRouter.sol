@@ -123,6 +123,7 @@ contract MarginRouter is
             emit PositionIncreased(
                 msgSender(),
                 account,
+                params.adapter,
                 params.market.collateral,
                 params.market.debt,
                 params.market.data,
@@ -173,7 +174,7 @@ contract MarginRouter is
             }
             // no unlock ran, so no action handler emitted the snapshot; emit the terminal one here
             (bool read, PositionData memory position) = _readPosition(params.adapter, params.market, account);
-            if (read) _emitPosition(params.market, account, position);
+            if (read) _emitPosition(params.adapter, params.market, account, position);
             _emitClosed(params, account, 0, collateralBefore, collateralBefore);
             return;
         }
@@ -250,6 +251,7 @@ contract MarginRouter is
             emit PositionDecreased(
                 msgSender(),
                 account,
+                params.adapter,
                 params.market.collateral,
                 params.market.debt,
                 params.market.data,
@@ -369,10 +371,11 @@ contract MarginRouter is
         // failure rather than roll it back.
         (bool read, PositionData memory position) = _readPosition(params.adapter, params.market, account);
         if (read) {
-            _emitPosition(params.market, account, position);
+            _emitPosition(params.adapter, params.market, account, position);
             emit CollateralAdded(
                 msgSender(),
                 account,
+                params.adapter,
                 params.market.collateral,
                 amount,
                 position.collateralAmount,
@@ -717,7 +720,7 @@ contract MarginRouter is
         // minus what the account held going in; execute plans never read it
         TransientPlanState.setLastSupplied(amount);
         (bool read, PositionData memory position) = _readPosition(adapter, market, account);
-        if (read) _emitPosition(market, account, position);
+        if (read) _emitPosition(adapter, market, account, position);
     }
 
     /// @notice Borrows debt to `to`. `OPEN_DELTA` borrows exactly the debt the swap owes the pool.
@@ -736,7 +739,7 @@ contract MarginRouter is
         }
         IMarginAccount(account).borrow(adapter, market, amount, to);
         (bool read, PositionData memory position) = _readPosition(adapter, market, account);
-        if (read) _emitPosition(market, account, position);
+        if (read) _emitPosition(adapter, market, account, position);
     }
 
     /// @notice Withdraws collateral to `to`. `OPEN_DELTA` withdraws exactly the collateral the swap
@@ -752,7 +755,7 @@ contract MarginRouter is
         }
         IMarginAccount(account).withdrawCollateral(adapter, market, amount, to);
         (bool read, PositionData memory position) = _readPosition(adapter, market, account);
-        if (read) _emitPosition(market, account, position);
+        if (read) _emitPosition(adapter, market, account, position);
     }
 
     /// @notice Repays debt to the lending protocol. `type(uint256).max` repays the full debt,
@@ -769,13 +772,13 @@ contract MarginRouter is
         // happened; execute plans never read it
         TransientPlanState.setLastRepaid(repaid);
         (bool read, PositionData memory position) = _readPosition(adapter, market, account);
-        if (read) _emitPosition(market, account, position);
+        if (read) _emitPosition(adapter, market, account, position);
     }
 
     /// @notice Reads the account's position snapshot for `market` via the adapter, swallowing a revert.
-    /// @dev Best-effort: `describePosition` reverts for a market the venue no longer has, but withdraw
-    ///      and repay are intentionally never market-gated (a position must always be exitable), so a
-    ///      failing read is swallowed rather than reverting the action. `describePosition` is `view`, so
+    /// @dev Best-effort: `describePosition` can revert (a market the venue no longer has, a failing
+    ///      price read) after the action itself has gone through, so a failing read is swallowed
+    ///      rather than reverting the action. `describePosition` is `view`, so
     ///      the call is a STATICCALL and a hostile adapter can neither reenter nor mutate state through
     ///      it. The read is given a fixed gas budget, after a check that the budget and the gas of the
     ///      events after it are available, so its outcome depends on the venue and not on the
@@ -804,10 +807,13 @@ contract MarginRouter is
     ///         `addCollateral`, which reuses the `_readPosition` read for its `CollateralAdded`.
     /// @dev Pure event-emission helper (no external call), mirroring `_emitClosed`: callers resolve the
     ///      snapshot via `_readPosition` first and skip the emit when that read failed.
-    function _emitPosition(Market memory market, address account, PositionData memory position) private {
+    function _emitPosition(ILendingAdapter adapter, Market memory market, address account, PositionData memory position)
+        private
+    {
         emit PositionUpdated(
             msgSender(),
             account,
+            adapter,
             market.collateral,
             market.debt,
             market.data,
@@ -838,6 +844,7 @@ contract MarginRouter is
         emit PositionDecreased(
             msgSender(),
             account,
+            params.adapter,
             params.market.collateral,
             params.market.debt,
             params.market.data,

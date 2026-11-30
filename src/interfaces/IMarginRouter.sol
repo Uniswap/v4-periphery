@@ -143,6 +143,8 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     ///         `debtDrawn / collateralBought` in the market's native decimals.
     /// @param owner The position owner (the authenticated caller at the time of the call).
     /// @param account The MarginAccount holding the position.
+    /// @param adapter The caller-named lending adapter every amount in this event comes from. It is
+    ///        not checked against any list, so accept the event only for adapter deployments you trust.
     /// @param collateral The collateral currency of the market.
     /// @param debt The debt currency of the market.
     /// @param marketData The adapter-specific market data (`Market.data`); with `collateral` and `debt`
@@ -166,6 +168,7 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     event PositionIncreased(
         address indexed owner,
         address indexed account,
+        ILendingAdapter indexed adapter,
         Currency collateral,
         Currency debt,
         bytes marketData,
@@ -188,6 +191,8 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     ///         resulting-state fields let an indexer reconstruct the full position from this one log.
     /// @param owner The position owner (the authenticated caller).
     /// @param account The MarginAccount holding the position.
+    /// @param adapter The caller-named lending adapter every amount in this event comes from. It is
+    ///        not checked against any list, so accept the event only for adapter deployments you trust.
     /// @param collateral The collateral currency of the market.
     /// @param debt The debt currency of the market.
     /// @param marketData The adapter-specific market data (`Market.data`); with `collateral` and `debt`
@@ -211,6 +216,7 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     event PositionDecreased(
         address indexed owner,
         address indexed account,
+        ILendingAdapter indexed adapter,
         Currency collateral,
         Currency debt,
         bytes marketData,
@@ -226,6 +232,8 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     /// @notice Emitted when collateral is added to a position via `addCollateral`.
     /// @param owner The position owner (the authenticated caller).
     /// @param account The MarginAccount that received the collateral.
+    /// @param adapter The caller-named lending adapter every amount in this event comes from. It is
+    ///        not checked against any list, so accept the event only for adapter deployments you trust.
     /// @param collateral The collateral currency supplied.
     /// @param amount The amount of collateral added, in the collateral token's native decimals.
     /// @param collateralTotal The account's total collateral after the add.
@@ -235,6 +243,7 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     event CollateralAdded(
         address indexed owner,
         address indexed account,
+        ILendingAdapter indexed adapter,
         Currency collateral,
         uint256 amount,
         uint256 collateralTotal,
@@ -243,23 +252,25 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
         uint256 healthFactorWad
     );
 
-    /// @notice Emitted after a position mutation (supply, withdraw, borrow, or repay) with the
-    ///         account's resulting snapshot in the `(collateral, debt)` market. Fires on every router
-    ///         path that mutates a position: the curated flows, `execute` plans, and the direct
-    ///         unlock-free paths (`addCollateral` and the zero-debt swap-free close), so an indexer
-    ///         can reconstruct position state from router logs alone, without an archive
-    ///         `describePosition` call. Mutations made through the owner escape hatch (calling the
-    ///         `MarginAccount` directly) bypass the router entirely and emit no snapshot. A single
-    ///         transaction may emit several (an open emits one after the supply and one after the
-    ///         borrow); take the last per `(account, collateral, debt, marketData)` as the resulting
-    ///         state. The curated entry points additionally emit the richer `Position*` events carrying
-    ///         the per-operation deltas.
-    /// @dev Best-effort: the snapshot reads `adapter.describePosition`, which reverts for a market
-    ///      the venue no longer has. To preserve the exit guarantee (withdraw/repay are never
-    ///      market-gated), a failing read is swallowed and no event is emitted rather than reverting
-    ///      the action.
+    /// @notice Emitted after a router supply, withdraw, borrow, or repay with the account's resulting
+    ///         snapshot in the `(collateral, debt)` market: in the curated flows, in `execute` plans,
+    ///         and on the unlock-free paths (`addCollateral` and the zero-debt swap-free close). Other
+    ///         changes to a position emit no snapshot: an `ACCOUNT_SWEEP` or `PULL_TO_ACCOUNT` of a
+    ///         venue receipt token (an aToken, the Comet token), a mutation through the owner escape
+    ///         hatch (calling the `MarginAccount` directly), and anything a third party does at the
+    ///         venue (a liquidation, an on-behalf supply or repay). Treat the log as best-effort, not
+    ///         a complete record of the position. A single transaction may emit several (an open emits
+    ///         one after the supply and one after the borrow); take the last per
+    ///         `(account, adapter, collateral, debt, marketData)` as the resulting state. The curated
+    ///         entry points additionally emit the richer `Position*` events carrying the
+    ///         per-operation deltas.
+    /// @dev Best-effort: the snapshot reads `adapter.describePosition`, which can revert (a market the
+    ///      venue no longer has, a failing price read). A failing read is swallowed and no event is
+    ///      emitted rather than reverting the action.
     /// @param owner The position owner (the authenticated caller).
     /// @param account The MarginAccount holding the position.
+    /// @param adapter The caller-named lending adapter every amount in this event comes from. It is
+    ///        not checked against any list, so accept the event only for adapter deployments you trust.
     /// @param collateral The collateral currency of the market.
     /// @param debt The debt currency of the market.
     /// @param marketData The adapter-specific market data (`Market.data`); with `collateral` and `debt`
@@ -272,6 +283,7 @@ interface IMarginRouter is IMulticall_v4, IImmutableState, IPermit2Forwarder {
     event PositionUpdated(
         address indexed owner,
         address indexed account,
+        ILendingAdapter indexed adapter,
         Currency collateral,
         Currency debt,
         bytes marketData,

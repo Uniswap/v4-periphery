@@ -731,9 +731,13 @@ contract MarginRouterExecuteTest is RoutingTestHelpers, MarginRouteHelpers, Depl
         marginRouter.execute(_openPlan(0, 2 ether, 5 ether), block.timestamp + 1);
 
         bytes32 positionIncreased = keccak256(
-            "PositionIncreased(address,address,address,address,bytes,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
+            "PositionIncreased(address,address,address,address,address,bytes,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
         );
-        assertEq(positionIncreased, IMarginRouter.PositionIncreased.selector, "event signature carries marketData");
+        assertEq(
+            positionIncreased,
+            IMarginRouter.PositionIncreased.selector,
+            "event signature carries the adapter and marketData"
+        );
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; i++) {
             assertTrue(logs[i].topics[0] != positionIncreased, "execute must not emit Position* snapshots");

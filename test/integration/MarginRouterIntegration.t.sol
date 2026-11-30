@@ -761,9 +761,9 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
 
         uint256 debtOwed = protocol.debtOf(account);
         bytes32 topic0 = keccak256(
-            "PositionIncreased(address,address,address,address,bytes,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
+            "PositionIncreased(address,address,address,address,address,bytes,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
         );
-        assertEq(topic0, IMarginRouter.PositionIncreased.selector, "event signature carries marketData");
+        assertEq(topic0, IMarginRouter.PositionIncreased.selector, "event signature carries the adapter and marketData");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bool found;
         for (uint256 i; i < logs.length; i++) {
@@ -771,6 +771,7 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
             found = true;
             assertEq(address(uint160(uint256(logs[i].topics[1]))), address(this), "owner topic");
             assertEq(address(uint160(uint256(logs[i].topics[2]))), account, "account topic");
+            assertEq(address(uint160(uint256(logs[i].topics[3]))), address(adapter), "adapter topic");
             OpenedData memory od = _decodeIncreased(logs[i].data);
             assertEq(od.collateral, Currency.unwrap(collateral), "collateral");
             assertEq(od.debt, Currency.unwrap(debt), "debt");
