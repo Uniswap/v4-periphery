@@ -586,6 +586,26 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
         assertEq(IERC20(Currency.unwrap(collateral)).balanceOf(address(marginRouter)), 0, "router holds no collateral");
     }
 
+    /// @dev A partial decrease that repays less than it bought (a buffer for accruing interest, or debt
+    ///      that fell before it ran) leaves debt tokens in the account. The debt-free close that follows
+    ///      sweeps them to the caller, as the swap close does, instead of stranding them.
+    function test_close_zeroDebt_sweepsLeftoverDebtTokens() public {
+        address account = _open(1 ether, 2 ether);
+        protocol.setDebt(account, 0);
+        uint256 leftover = 0.25 ether;
+        MockERC20(Currency.unwrap(debt)).transfer(account, leftover);
+        uint256 callerDebtBefore = IERC20(Currency.unwrap(debt)).balanceOf(address(this));
+
+        _closeZeroDebt();
+
+        assertEq(IERC20(Currency.unwrap(debt)).balanceOf(account), 0, "account keeps no debt tokens");
+        assertEq(
+            IERC20(Currency.unwrap(debt)).balanceOf(address(this)) - callerDebtBefore,
+            leftover,
+            "leftover debt tokens returned to the caller"
+        );
+    }
+
     /// @dev `decreasePosition` and `createAccount` ignore `msg.value` but are payable, so they can share a
     ///      `multicall` batch with a native-funded call (every element sees the batch's value).
     function test_multicall_withValue_acceptsCreateAccountAndDecrease() public {

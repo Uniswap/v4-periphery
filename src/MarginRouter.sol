@@ -159,7 +159,8 @@ contract MarginRouter is
     ///         the route over-bought to the caller. A debt-free position (funded only through
     ///         `addCollateral`, repaid out of band, or fully liquidated) needs no swap, so its
     ///         collateral is withdrawn straight to the caller, deploying the account first if collateral
-    ///         was supplied to its address before it existed.
+    ///         was supplied to its address before it existed, and any debt tokens the account holds
+    ///         are swept to the caller as on the swap path.
     /// @param params The decrease parameters.
     /// @param account The caller's MarginAccount.
     function _closePosition(DecreaseParams calldata params, address account) private {
@@ -172,6 +173,13 @@ contract MarginRouter is
                 // no account, so it stays undeployed.
                 if (account.code.length == 0) createAccount(msgSender(), params.subId);
                 IMarginAccount(account).withdrawCollateral(params.adapter, params.market, collateralBefore, msgSender());
+            }
+            // a partial decrease that repaid less than it bought (a buffer for accruing interest, or
+            // debt that fell before it ran) leaves the surplus debt tokens in the account; the swap
+            // close below sweeps them back, so this close does too
+            if (account.code.length != 0) {
+                uint256 debtOver = params.market.debt.balanceOf(account);
+                if (debtOver > 0) IMarginAccount(account).sweep(params.market.debt, debtOver, msgSender());
             }
             // no unlock ran, so no action handler emitted the snapshot; emit the terminal one here
             (bool read, PositionData memory position) = _readPosition(params.adapter, params.market, account);
