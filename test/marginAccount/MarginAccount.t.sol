@@ -23,6 +23,16 @@ contract StorageProbe {
     }
 }
 
+// a token whose approve reverts on a zero value, as BNB on Ethereum mainnet does
+contract ZeroApprovalRejectingERC20 is MockERC20 {
+    constructor() MockERC20("No Zero Approve", "NZA", 18) {}
+
+    function approve(address spender, uint256 amount) public override returns (bool) {
+        require(amount != 0);
+        return super.approve(spender, amount);
+    }
+}
+
 contract MarginAccountTest is Test {
     MockERC20 internal collateralToken;
     MockERC20 internal debtToken;
@@ -163,6 +173,49 @@ contract MarginAccountTest is Test {
         assertEq(debtToken.balanceOf(address(account)), 93e18);
     }
 
+    /// @dev A repay-all approves the account's whole balance and the venue takes only the debt, so an
+    ///      allowance is left over. The reset still clears it on a standard token.
+    function test_repay_max_clearsResidualAllowance() public {
+        protocol.setDebt(address(account), 7e18);
+        vm.prank(manager);
+        account.repay(adapter, market, type(uint256).max);
+        assertEq(debtToken.allowance(address(account), address(protocol)), 0, "residual allowance cleared");
+    }
+
+    /// @dev A debt token that rejects a zero approval must not block the repay: the reset is skipped when
+    ///      the venue consumed the approval, and its failure is ignored when an allowance is left over.
+    function test_repay_tokenRejectingZeroApproval_succeeds() public {
+        ZeroApprovalRejectingERC20 nza = new ZeroApprovalRejectingERC20();
+        MockLendingProtocol nzaProtocol =
+            new MockLendingProtocol(IERC20(address(collateralToken)), IERC20(address(nza)));
+        MockLendingAdapter nzaAdapter = new MockLendingAdapter(address(nzaProtocol));
+        Market memory nzaMarket = Market({collateral: market.collateral, debt: Currency.wrap(address(nza)), data: ""});
+        nza.mint(address(account), 100e18);
+        nzaProtocol.setDebt(address(account), 10e18);
+
+        // an exact partial repay consumes the approval, so no reset is attempted
+        vm.prank(manager);
+        assertEq(account.repay(nzaAdapter, nzaMarket, 4e18), 4e18, "partial repay");
+        // a repay-all approves the whole balance and leaves a residual; the failing reset is ignored
+        vm.prank(manager);
+        assertEq(account.repay(nzaAdapter, nzaMarket, type(uint256).max), 6e18, "repay-all");
+        assertEq(nzaProtocol.debtOf(address(account)), 0, "debt cleared");
+    }
+
+    /// @dev The same holds for a collateral token that rejects a zero approval: the supply consumes the
+    ///      approval and the reset is skipped.
+    function test_supplyCollateral_tokenRejectingZeroApproval_succeeds() public {
+        ZeroApprovalRejectingERC20 nza = new ZeroApprovalRejectingERC20();
+        MockLendingProtocol nzaProtocol = new MockLendingProtocol(IERC20(address(nza)), IERC20(address(debtToken)));
+        MockLendingAdapter nzaAdapter = new MockLendingAdapter(address(nzaProtocol));
+        Market memory nzaMarket = Market({collateral: Currency.wrap(address(nza)), debt: market.debt, data: ""});
+        nza.mint(address(account), 10e18);
+
+        vm.prank(manager);
+        account.supplyCollateral(nzaAdapter, nzaMarket, 10e18);
+        assertEq(nzaProtocol.collateralOf(address(account)), 10e18, "collateral supplied");
+    }
+
     /// @dev L-01 guard: when the adapter encodes a no-op repay (empty callData, its signal for a
     ///      debt-free position), the account skips the call, moves no tokens, and reports zero repaid,
     ///      so a "repay then withdraw" exit plan runs cleanly against a position with no debt.
@@ -201,6 +254,33 @@ contract MarginAccountTest is Test {
         // regular call: the probe's own storage changed, the account's did not
         assertEq(uint256(vm.load(address(probe), 0)), 42);
         assertEq(uint256(vm.load(address(account), 0)), 0);
+    }
+
+    /// @dev `execute` grants no allowance, and a venue repay pulls the debt token with `transferFrom`,
+    ///      so a raw repay forwarded through `execute` reverts at the venue and leaves the debt alone.
+    function test_execute_rawRepay_revertsAtZeroAllowance() public {
+        protocol.setDebt(address(account), 7e18);
+        assertEq(debtToken.allowance(address(account), address(protocol)), 0, "no allowance to start");
+
+        vm.prank(owner);
+        vm.expectRevert();
+        account.execute(adapter, abi.encodeWithSignature("repay(address,uint256)", address(account), 7e18));
+
+        assertEq(protocol.debtOf(address(account)), 7e18, "debt untouched");
+    }
+
+    /// @dev The same venue call goes through `repay` with an adapter whose encoder returns it: the
+    ///      adapter argument is caller-chosen, so the owner can run any repay shape with the account
+    ///      approving the venue around it and clearing the allowance afterward.
+    function test_repay_withCallerChosenAdapter_clearsDebtThatRawExecuteCannot() public {
+        protocol.setDebt(address(account), 7e18);
+
+        vm.prank(owner);
+        uint256 repaid = account.repay(adapter, market, 7e18);
+
+        assertEq(repaid, 7e18, "the repay went through");
+        assertEq(protocol.debtOf(address(account)), 0, "debt cleared");
+        assertEq(debtToken.allowance(address(account), address(protocol)), 0, "allowance cleared afterward");
     }
 
     function test_execute_revertsForManager() public {

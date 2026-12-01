@@ -15,6 +15,7 @@ import {IWETH9} from "../../src/interfaces/external/IWETH9.sol";
 import {IMarginRouter} from "../../src/interfaces/IMarginRouter.sol";
 import {ILendingAdapter} from "../../src/interfaces/ILendingAdapter.sol";
 import {MarginAccount} from "../../src/MarginAccount.sol";
+import {MarginAccountFactory} from "../../src/MarginAccountFactory.sol";
 import {Market} from "../../src/types/Market.sol";
 import {Ltv, toLtv} from "../../src/types/Ltv.sol";
 import {PositionData} from "../../src/types/PositionData.sol";
@@ -585,6 +586,108 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
         assertEq(IERC20(Currency.unwrap(collateral)).balanceOf(address(marginRouter)), 0, "router holds no collateral");
     }
 
+    /// @dev A partial decrease that repays less than it bought (a buffer for accruing interest, or debt
+    ///      that fell before it ran) leaves debt tokens in the account. The debt-free close that follows
+    ///      sweeps them to the caller, as the swap close does, instead of stranding them.
+    function test_close_zeroDebt_sweepsLeftoverDebtTokens() public {
+        address account = _open(1 ether, 2 ether);
+        protocol.setDebt(account, 0);
+        uint256 leftover = 0.25 ether;
+        MockERC20(Currency.unwrap(debt)).transfer(account, leftover);
+        uint256 callerDebtBefore = IERC20(Currency.unwrap(debt)).balanceOf(address(this));
+
+        _closeZeroDebt();
+
+        assertEq(IERC20(Currency.unwrap(debt)).balanceOf(account), 0, "account keeps no debt tokens");
+        assertEq(
+            IERC20(Currency.unwrap(debt)).balanceOf(address(this)) - callerDebtBefore,
+            leftover,
+            "leftover debt tokens returned to the caller"
+        );
+    }
+
+    /// @dev `decreasePosition` and `createAccount` ignore `msg.value` but are payable, so they can share a
+    ///      `multicall` batch with a native-funded call (every element sees the batch's value).
+    function test_multicall_withValue_acceptsCreateAccountAndDecrease() public {
+        address account = _open(1 ether, 2 ether);
+        protocol.setDebt(account, 0);
+        bytes[] memory calls = new bytes[](2);
+        calls[0] = abi.encodeCall(IMarginRouter.createAccount, (address(this), 1));
+        calls[1] = abi.encodeCall(
+            IMarginRouter.decreasePosition,
+            (IMarginRouter.DecreaseParams({
+                    debtToRepay: type(uint256).max,
+                    maxLtvAfter: Ltv.wrap(0),
+                    adapter: adapter,
+                    market: market,
+                    maxCollateralIn: 0,
+                    universalRouter: ur,
+                    routeCommands: "",
+                    routeInputs: new bytes[](0),
+                    subId: 0,
+                    deadline: block.timestamp + 1
+                }))
+        );
+        marginRouter.multicall{value: 1 wei}(calls);
+        assertGt(marginRouter.accountOf(address(this), 1).code.length, 0, "sub-account 1 deployed");
+        assertEq(protocol.collateralOf(account), 0, "position closed");
+    }
+
+    function _closeZeroDebt() internal {
+        marginRouter.decreasePosition(
+            IMarginRouter.DecreaseParams({
+                debtToRepay: type(uint256).max,
+                maxLtvAfter: Ltv.wrap(0),
+                adapter: adapter,
+                market: market,
+                maxCollateralIn: 0,
+                universalRouter: ur,
+                routeCommands: "",
+                routeInputs: new bytes[](0),
+                subId: 0,
+                deadline: block.timestamp + 1
+            })
+        );
+    }
+
+    /// @dev Collateral supplied on the venue for the predicted address before the account exists leaves
+    ///      a debt-free position with nothing deployed to withdraw it. The close deploys the account
+    ///      (emitting `AccountCreated`) and returns the collateral.
+    function test_close_zeroDebt_deploysPreFundedUndeployedAccount() public {
+        address account = marginRouter.accountOf(address(this), 0);
+        assertEq(account.code.length, 0, "account not deployed yet");
+
+        MockERC20(Currency.unwrap(collateral)).approve(address(protocol), 3 ether);
+        protocol.supplyCollateral(account, 3 ether);
+        uint256 callerBefore = IERC20(Currency.unwrap(collateral)).balanceOf(address(this));
+
+        vm.expectEmit(true, true, false, true, address(marginRouter));
+        emit MarginAccountFactory.AccountCreated(address(this), account, 0);
+        _closeZeroDebt();
+
+        assertGt(account.code.length, 0, "account deployed by the close");
+        assertEq(
+            IERC20(Currency.unwrap(collateral)).balanceOf(address(this)) - callerBefore,
+            3 ether,
+            "collateral returned to caller"
+        );
+        assertEq(protocol.collateralOf(account), 0, "collateral fully withdrawn");
+    }
+
+    /// @dev An empty position needs no account, so the zero-debt close leaves it undeployed.
+    function test_close_zeroDebt_emptyUndeployedAccount_staysUndeployed() public {
+        address account = marginRouter.accountOf(address(this), 0);
+
+        vm.recordLogs();
+        _closeZeroDebt();
+
+        assertEq(account.code.length, 0, "empty account is not deployed");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; i++) {
+            assertTrue(logs[i].topics[0] != MarginAccountFactory.AccountCreated.selector, "no AccountCreated");
+        }
+    }
+
     /// @dev The zero-debt full close bypasses the unlock interpreter, so the entry point must emit
     ///      the terminal PositionUpdated itself; without it a snapshot-only indexer never sees the
     ///      position close.
@@ -634,6 +737,34 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
             assertEq(hf, type(uint256).max, "terminal snapshot: debt-free health factor");
         }
         assertEq(count, 1, "exactly one terminal snapshot");
+    }
+
+    /// @dev An underwater close whose route spends more collateral than the position releases would pay
+    ///      the difference from a balance the router already held. The decrease reverts with a named
+    ///      error instead of an arithmetic panic.
+    function test_closeLong_routeOverspendingPosition_revertsCollateralBelowSnapshot() public {
+        address account = _open(1 ether, 2 ether);
+        // the router holds someone else's collateral, and the debt now exceeds the 3 ether collateral
+        MockERC20(Currency.unwrap(collateral)).transfer(address(marginRouter), 2 ether);
+        protocol.setDebt(account, 3.5 ether);
+
+        (bytes memory cmds, bytes[] memory ins) =
+            buildV4ExactOutRoute(poolKey, collateral, debt, 3.5 ether, 5 ether, account);
+        vm.expectPartialRevert(IMarginRouter.CollateralBelowSnapshot.selector);
+        marginRouter.decreasePosition(
+            IMarginRouter.DecreaseParams({
+                debtToRepay: type(uint256).max,
+                maxLtvAfter: Ltv.wrap(0),
+                adapter: adapter,
+                market: market,
+                maxCollateralIn: 5 ether,
+                universalRouter: ur,
+                routeCommands: cmds,
+                routeInputs: ins,
+                subId: 0,
+                deadline: block.timestamp + 1
+            })
+        );
     }
 
     function test_closeLong_doesNotSweepDonatedBalance() public {
@@ -705,9 +836,9 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
 
         uint256 debtOwed = protocol.debtOf(account);
         bytes32 topic0 = keccak256(
-            "PositionIncreased(address,address,address,address,bytes,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
+            "PositionIncreased(address,address,address,address,address,bytes,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
         );
-        assertEq(topic0, IMarginRouter.PositionIncreased.selector, "event signature carries marketData");
+        assertEq(topic0, IMarginRouter.PositionIncreased.selector, "event signature carries the adapter and marketData");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bool found;
         for (uint256 i; i < logs.length; i++) {
@@ -715,6 +846,7 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
             found = true;
             assertEq(address(uint160(uint256(logs[i].topics[1]))), address(this), "owner topic");
             assertEq(address(uint160(uint256(logs[i].topics[2]))), account, "account topic");
+            assertEq(address(uint160(uint256(logs[i].topics[3]))), address(adapter), "adapter topic");
             OpenedData memory od = _decodeIncreased(logs[i].data);
             assertEq(od.collateral, Currency.unwrap(collateral), "collateral");
             assertEq(od.debt, Currency.unwrap(debt), "debt");
@@ -728,6 +860,56 @@ contract MarginRouterIntegrationTest is RoutingTestHelpers, MarginRouteHelpers, 
             assertEq(od.currentLtv, expectedLtv, "currentLtv (mock reports the ledger ratio)");
             assertEq(od.maxLtv, 0.86e18, "maxLtv (mock)");
             assertEq(od.healthFactorWad, 0.86e18 * 1e18 / expectedLtv, "healthFactor == maxLtv / currentLtv");
+        }
+        assertTrue(found, "PositionIncreased emitted");
+    }
+
+    /// @dev The fill check treats `collateralToBuy` as a floor and the supply commits the whole
+    ///      delivery, so the event must report what the route delivered, not what was requested. The
+    ///      route here buys 2.1 of a 2.0 request, and the account also holds idle collateral going in,
+    ///      which the supply commits but the delivery figure must leave out.
+    function test_openLong_routeOverDelivers_reportsDeliveredCollateralBought() public {
+        address account = marginRouter.accountOf(address(this), 0);
+        // 1 ether of equity plus 0.5 ether idle, both pre-funded (equity = 0 in the params)
+        MockERC20(Currency.unwrap(collateral)).transfer(account, 1.5 ether);
+        (bytes memory cmds, bytes[] memory ins) =
+            buildV4ExactOutRoute(poolKey, debt, collateral, 2.1 ether, 5 ether, account);
+
+        vm.recordLogs();
+        marginRouter.increasePosition(
+            IMarginRouter.IncreaseParams({
+                adapter: adapter,
+                market: market,
+                equity: 0,
+                collateralToBuy: 2 ether,
+                maxDebtIn: 5 ether,
+                universalRouter: ur,
+                routeCommands: cmds,
+                routeInputs: ins,
+                maxLtvAfter: Ltv.wrap(0),
+                subId: 0,
+                deadline: block.timestamp + 1
+            })
+        );
+
+        assertEq(
+            protocol.collateralOf(account), 3.6 ether, "the supply committed equity, idle balance and the delivery"
+        );
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool found;
+        for (uint256 i; i < logs.length; i++) {
+            if (
+                logs[i].emitter != address(marginRouter)
+                    || logs[i].topics[0] != IMarginRouter.PositionIncreased.selector
+            ) {
+                continue;
+            }
+            found = true;
+            OpenedData memory od = _decodeIncreased(logs[i].data);
+            assertEq(od.collateralBought, 2.1 ether, "collateralBought is the delivered amount, not the request");
+            assertEq(od.equity, 0, "equity is what the router pulled");
+            assertEq(od.collateralTotal, 3.6 ether, "collateralTotal");
+            assertEq(od.debtDrawn, protocol.debtOf(account), "debtDrawn");
         }
         assertTrue(found, "PositionIncreased emitted");
     }

@@ -149,6 +149,22 @@ contract MarginRouterHandler is Test, MarginRouteHelpers {
         }
     }
 
+    /// @dev Finds an (actor, subId) whose account carries debt, scanning every pair from the seeded one.
+    function _accountWithDebt(uint256 actorSeed, uint256 subIdSeed)
+        internal
+        view
+        returns (address actor, uint256 subId, bool found)
+    {
+        uint256 pairs = NUM_ACTORS * NUM_SUB_IDS;
+        uint256 start = bound(actorSeed, 0, NUM_ACTORS - 1) * NUM_SUB_IDS + _subId(subIdSeed);
+        for (uint256 i; i < pairs; i++) {
+            uint256 pair = (start + i) % pairs;
+            actor = actors[pair / NUM_SUB_IDS];
+            subId = pair % NUM_SUB_IDS;
+            if (protocol.debtOf(marginRouter.accountOf(actor, subId)) > 0) return (actor, subId, true);
+        }
+    }
+
     /// @dev Transfers `amount` of collateral from `actor` to their predicted account address,
     ///      then opens / increases with equity=0 (no Permit2 needed).
     function _fundAccount(address actor, uint256 subId, uint256 amount) internal {
@@ -175,9 +191,8 @@ contract MarginRouterHandler is Test, MarginRouteHelpers {
             _buildIncreaseParams(buy, subId, marginRouter.accountOf(actor, subId));
 
         vm.prank(actor);
-        try marginRouter.increasePosition(params) {
-            ghost_totalCollateralIn += equity;
-        } catch {}
+        marginRouter.increasePosition(params);
+        ghost_totalCollateralIn += equity;
     }
 
     /// @notice Add leverage to an existing long via a second open into the same account.
@@ -194,9 +209,8 @@ contract MarginRouterHandler is Test, MarginRouteHelpers {
             _buildIncreaseParams(buy, subId, marginRouter.accountOf(actor, subId));
 
         vm.prank(actor);
-        try marginRouter.increasePosition(params) {
-            ghost_totalCollateralIn += equity;
-        } catch {}
+        marginRouter.increasePosition(params);
+        ghost_totalCollateralIn += equity;
     }
 
     /// @notice Close a position, returning residual collateral to the actor.
@@ -210,25 +224,23 @@ contract MarginRouterHandler is Test, MarginRouteHelpers {
 
         uint256 before = collateralToken.balanceOf(actor);
         vm.prank(actor);
-        try marginRouter.decreasePosition(params) {
-            uint256 returned = collateralToken.balanceOf(actor) - before;
-            ghost_totalCollateralOut += returned;
-        } catch {}
+        marginRouter.decreasePosition(params);
+        ghost_totalCollateralOut += collateralToken.balanceOf(actor) - before;
     }
 
     /// @notice Partially delever a position by repaying a bounded amount of debt.
+    ///         Picks among accounts that carry debt, so the step exercises a real decrease rather than
+    ///         the `NoDebtToRepay` guard on an empty account.
     function decreaseLong(uint256 actorSeed, uint256 subIdSeed, uint256 repaySeed) external {
-        address actor = _actor(actorSeed);
-        uint256 subId = _subId(subIdSeed);
+        (address actor, uint256 subId, bool found) = _accountWithDebt(actorSeed, subIdSeed);
+        if (!found) return;
         uint256 repay = bound(repaySeed, REPAY_MIN, REPAY_MAX);
-
-        _trackAccount(actor, subId);
 
         IMarginRouter.DecreaseParams memory params =
             _buildDecreaseParams(repay, subId, marginRouter.accountOf(actor, subId));
 
         vm.prank(actor);
-        try marginRouter.decreasePosition(params) {} catch {}
+        marginRouter.decreasePosition(params);
     }
 
     /// @notice Open a long through the generalized `execute` entrypoint instead of the curated
@@ -245,9 +257,8 @@ contract MarginRouterHandler is Test, MarginRouteHelpers {
         bytes memory data = _executeOpenPlan(actor, subId, buy);
 
         vm.prank(actor);
-        try marginRouter.execute(data, _deadline()) {
-            ghost_totalCollateralIn += equity;
-        } catch {}
+        marginRouter.execute(data, _deadline());
+        ghost_totalCollateralIn += equity;
     }
 
     /// @notice Fully close a position through `execute` (swap-buy the debt, repay all, withdraw all,
@@ -267,9 +278,8 @@ contract MarginRouterHandler is Test, MarginRouteHelpers {
 
         uint256 before = collateralToken.balanceOf(actor);
         vm.prank(actor);
-        try marginRouter.execute(data, _deadline()) {
-            ghost_totalCollateralOut += collateralToken.balanceOf(actor) - before;
-        } catch {}
+        marginRouter.execute(data, _deadline());
+        ghost_totalCollateralOut += collateralToken.balanceOf(actor) - before;
     }
 
     /// @notice Fund an account directly, then supply that loose balance via an `execute` plan
@@ -289,9 +299,8 @@ contract MarginRouterHandler is Test, MarginRouteHelpers {
             plan.add(MarginActions.ACCOUNT_SUPPLY_COLLATERAL, abi.encode(adapter, market, ActionConstants.OPEN_DELTA));
 
         vm.prank(actor);
-        try marginRouter.execute(plan.encode(), _deadline()) {
-            ghost_totalCollateralIn += equity;
-        } catch {}
+        marginRouter.execute(plan.encode(), _deadline());
+        ghost_totalCollateralIn += equity;
     }
 
     // -------------------------------------------------------------------------
