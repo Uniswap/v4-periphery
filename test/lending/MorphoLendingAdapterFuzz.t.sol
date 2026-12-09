@@ -136,6 +136,8 @@ contract MorphoLendingAdapterFuzzTest is Test {
     // -------------------------------------------------------------------------
 
     function testFuzz_encodeWithdrawCollateral_shape(address account, uint256 amount, address receiver) public {
+        // type(uint256).max resolves to the account's balance (covered in the unit tests)
+        amount = bound(amount, 0, type(uint256).max - 1);
         _create();
         Call[] memory calls = adapter.encodeWithdrawCollateral(account, market, amount, receiver);
         assertEq(calls.length, 1, "withdraw must be one call");

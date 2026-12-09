@@ -57,7 +57,9 @@ abstract contract MarginAccountFactory {
     /// @param owner The account owner to bake into the clone.
     /// @param subId The sub-account index.
     /// @return account The deployed (or already-existing) account address.
-    function createAccount(address owner, uint256 subId) public virtual returns (address account) {
+    /// @dev Payable so an inheriting router can expose it in a `multicall` batch that carries native
+    ///      value for another call; it never reads `msg.value`.
+    function createAccount(address owner, uint256 subId) public payable virtual returns (address account) {
         account = accountOf(owner, subId);
         if (account.code.length == 0) {
             LibClone.cloneDeterministic(accountImplementation, _args(owner), _salt(owner, subId));

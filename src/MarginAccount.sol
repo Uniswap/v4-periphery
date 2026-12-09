@@ -51,8 +51,9 @@ contract MarginAccount is IMarginAccount {
 
     /// @inheritdoc IMarginAccount
     /// @dev Approves the lending protocol for `amount` around the adapter's sequence (the supply, plus
-    ///      the explicit collateral enable on venues that need one) and resets the allowance to zero
-    ///      afterward, so no residual approval lingers on the lending contract.
+    ///      the explicit collateral enable on venues that need one) and resets any allowance the venue
+    ///      left unspent afterward (see `_resetApproval`), so no residual approval lingers on the
+    ///      lending contract.
     function supplyCollateral(ILendingAdapter adapter, Market calldata market, uint256 amount)
         external
         returns (uint256)
@@ -62,18 +63,21 @@ contract MarginAccount is IMarginAccount {
         Call[] memory calls = adapter.encodeSupplyCollateral(address(this), market, amount);
         _setApproval(market.collateral, target, amount);
         _execCalls(target, calls);
-        _setApproval(market.collateral, target, 0);
+        _resetApproval(market.collateral, target);
         emit CollateralSupplied(msg.sender, address(adapter), market.collateral, amount);
         return amount;
     }
 
     /// @inheritdoc IMarginAccount
     /// @dev Forwards the withdrawn collateral to the validated receiver, mirroring `borrow`. Lending
-    ///      protocols differ on whether `withdraw` exposes a recipient: some deliver straight to `to`
-    ///      (the account's measured delta is then zero and nothing is forwarded), others deliver to the
-    ///      caller (the account), which forwards the measured delta here. Either way the recipient stays
-    ///      under the account's control. `withdrawn` is measured as the account's collateral-token
-    ///      balance increase across the call, so it is zero when the protocol delivered directly to `to`.
+    ///      protocols differ on whether `withdraw` exposes a recipient: some pay the recipient the
+    ///      adapter encoded directly (the account's measured delta is then zero and nothing is
+    ///      forwarded), others deliver to the caller (the account), which forwards the measured delta
+    ///      here. If the account receives the funds, it forwards them to the validated `to`. If the
+    ///      venue pays directly, the account trusts the adapter to have encoded `to` as the recipient:
+    ///      the adapter is caller-chosen and TRUSTED (see `ILendingAdapter`), and a hostile one reaches
+    ///      only the account of the caller who named it. `withdrawn` is measured as the account's
+    ///      collateral-token balance increase across the call, so it is zero when the venue paid directly.
     function withdrawCollateral(ILendingAdapter adapter, Market calldata market, uint256 amount, address to)
         external
         returns (uint256 withdrawn)
@@ -108,7 +112,8 @@ contract MarginAccount is IMarginAccount {
 
     /// @inheritdoc IMarginAccount
     /// @dev Approves the lending protocol for `amount` (or the full balance for `type(uint256).max`)
-    ///      around the adapter's sequence and resets the allowance to zero afterward. `repaid` is
+    ///      around the adapter's sequence and resets any allowance the venue left unspent afterward
+    ///      (see `_resetApproval`). `repaid` is
     ///      measured as the debt token balance decrease, which is accurate for both partial and
     ///      full-share repays.
     function repay(ILendingAdapter adapter, Market calldata market, uint256 amount) external returns (uint256 repaid) {
@@ -125,7 +130,7 @@ contract MarginAccount is IMarginAccount {
         uint256 approveAmount = amount == type(uint256).max ? balanceBefore : amount;
         _setApproval(market.debt, target, approveAmount);
         _execCalls(target, calls);
-        _setApproval(market.debt, target, 0);
+        _resetApproval(market.debt, target);
         repaid = balanceBefore - market.debt.balanceOfSelf();
         emit Repaid(msg.sender, address(adapter), market.debt, repaid);
     }
@@ -184,6 +189,21 @@ contract MarginAccount is IMarginAccount {
     /// @param amount The amount to approve.
     function _setApproval(Currency currency, address target, uint256 amount) internal {
         IERC20(Currency.unwrap(currency)).forceApprove(target, amount);
+    }
+
+    /// @notice Clears what is left of the account's allowance to `target` after a venue step.
+    /// @dev Skipped when the venue consumed the whole approval, the usual case. Otherwise a plain
+    ///      zero-value `approve` whose failure is ignored: a token that rejects a zero approval (BNB
+    ///      on Ethereum mainnet reverts on one) must not make the supply or repay revert with it, and
+    ///      a residual left on such a token is only an allowance to the venue the adapter named.
+    /// @param currency The token whose allowance is cleared.
+    /// @param target The spender, the adapter's `lendingProtocol()`.
+    function _resetApproval(Currency currency, address target) internal {
+        address token = Currency.unwrap(currency);
+        if (IERC20(token).allowance(address(this), target) == 0) return;
+        // the result is deliberately ignored, see above
+        (bool ok,) = token.call(abi.encodeCall(IERC20.approve, (target, 0)));
+        ok;
     }
 
     /// @notice Performs an adapter-encoded sequence against `target`, in order, stopping at the first

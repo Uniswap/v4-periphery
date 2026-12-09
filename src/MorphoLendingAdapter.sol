@@ -5,6 +5,7 @@ import {IMorpho, IMorphoBase, MarketParams} from "morpho-blue/interfaces/IMorpho
 import {IOracle} from "morpho-blue/interfaces/IOracle.sol";
 import {MarketParamsLib} from "morpho-blue/libraries/MarketParamsLib.sol";
 import {MorphoBalancesLib} from "morpho-blue/libraries/periphery/MorphoBalancesLib.sol";
+import {SharesMathLib} from "morpho-blue/libraries/SharesMathLib.sol";
 import {Math} from "openzeppelin-contracts/contracts/utils/math/Math.sol";
 
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
@@ -37,6 +38,7 @@ import {PositionData} from "./types/PositionData.sol";
 contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     using MarketParamsLib for MarketParams;
     using MorphoBalancesLib for IMorpho;
+    using SharesMathLib for uint256;
 
     // Morpho oracle price scale: price() quotes 1 collateral asset in loan token, scaled by 1e36.
     uint256 private constant ORACLE_PRICE_SCALE = 1e36;
@@ -44,12 +46,18 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     uint256 private constant MARKET_DATA_LENGTH = 96;
 
     /// @notice The Morpho Blue singleton. The single call target for every market this adapter
-    ///         routes. All `encode*` functions return this address as `target`.
+    ///         routes: `lendingProtocol()` returns it, and the account runs every encoded call
+    ///         against it.
     IMorpho public immutable morpho;
 
     /// @dev Thrown when constructed with a zero Morpho address, which would make every encode and
     ///      read revert opaquely.
     error ZeroAddress();
+
+    /// @dev Thrown when a strictly partial repay is worth less than one borrow share. Morpho rounds the
+    ///      assets down to shares, so the repay would take the tokens and burn no debt.
+    /// @param amount The requested repay, in the debt token's native decimals.
+    error RepayBelowOneShare(uint256 amount);
 
     /// @param morpho_ The Morpho Blue singleton this adapter routes to.
     constructor(IMorpho morpho_) {
@@ -88,12 +96,16 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     /// @inheritdoc ILendingAdapter
     /// @dev Encodes `IMorphoBase.withdrawCollateral` with `onBehalf = account` and
     ///      `receiver = receiver`. The `receiver` is validated by `MarginAccount` before executing.
+    ///      `type(uint256).max` resolves to the account's collateral in the market at encode time,
+    ///      matching its full-balance meaning on Aave v3 and the Compound v3 adapter (Morpho itself
+    ///      would revert on it).
     function encodeWithdrawCollateral(address account, Market calldata market, uint256 amount, address receiver)
         external
         view
         returns (Call[] memory calls)
     {
         MarketParams memory marketParams = _resolve(market);
+        if (amount == type(uint256).max) amount = uint256(morpho.position(marketParams.id(), account).collateral);
         calls = new Call[](1);
         calls[0] = Call({
             value: 0, data: abi.encodeCall(IMorphoBase.withdrawCollateral, (marketParams, amount, account, receiver))
@@ -126,7 +138,11 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     ///        account's exact borrow shares. `expectedBorrowAssets` rounds up, so repaying it as assets
     ///        would convert to more shares than the account holds and underflow; the share path repays
     ///        in full with no interest dust.
-    ///      A strictly partial repay encodes `IMorphoBase.repay` with `assets = amount`, `shares = 0`.
+    ///      A strictly partial repay encodes `IMorphoBase.repay` with `assets = amount`, `shares = 0`,
+    ///      and reverts `RepayBelowOneShare` when `amount` converts to zero borrow shares at the
+    ///      market's accrued totals, which Morpho would accept while burning no debt. A new market's
+    ///      share is worth a millionth of a wei, so this only bites once the share price has grown
+    ///      more than a million-fold.
     function encodeRepay(address account, Market calldata market, uint256 amount)
         external
         view
@@ -136,12 +152,21 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
         uint256 shares = uint256(morpho.position(marketParams.id(), account).borrowShares);
         if (shares == 0) return new Call[](0);
         calls = new Call[](1);
-        if (amount == type(uint256).max || amount >= morpho.expectedBorrowAssets(marketParams, account)) {
-            // full repay: burn the account's entire borrow share balance (assets resolved by Morpho)
-            calls[0] = Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, 0, shares, account, ""))});
-        } else {
-            calls[0] = Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, amount, 0, account, ""))});
+        if (amount != type(uint256).max) {
+            // the same accrued totals Morpho's repay will use; the debt is what `expectedBorrowAssets`
+            // reports
+            (,, uint256 totalBorrowAssets, uint256 totalBorrowShares) = morpho.expectedMarketBalances(marketParams);
+            if (amount < shares.toAssetsUp(totalBorrowAssets, totalBorrowShares)) {
+                if (amount.toSharesDown(totalBorrowAssets, totalBorrowShares) == 0) {
+                    revert RepayBelowOneShare(amount);
+                }
+                calls[0] =
+                    Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, amount, 0, account, ""))});
+                return calls;
+            }
         }
+        // full repay: burn the account's entire borrow share balance (assets resolved by Morpho)
+        calls[0] = Call({value: 0, data: abi.encodeCall(IMorphoBase.repay, (marketParams, 0, shares, account, ""))});
     }
 
     /// @inheritdoc ILendingAdapter
@@ -168,10 +193,12 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     }
 
     /// @inheritdoc ILendingAdapter
-    /// @dev Computes the current LTV as `debt * WAD / collateralValue`, where `collateralValue` is
+    /// @dev Computes the current LTV as `debt * WAD / collateralValue` rounded up, where `collateralValue` is
     ///      the oracle's price of collateral quoted in the loan token (1e36-scaled). Returns
     ///      `type(uint256).max` (as an `Ltv`) when there is debt but zero collateral value (fully
-    ///      undercollateralized). Returns 0 when there is no debt.
+    ///      undercollateralized). Returns 0 when there is no debt, without reading the oracle: a
+    ///      debt-free position has no ratio to price, and Morpho itself treats a position with no
+    ///      borrow as healthy before consulting the oracle.
     function currentLtvWad(address account, Market calldata market) external view returns (Ltv) {
         MarketParams memory marketParams = _resolve(market);
         (, uint256 debt, uint256 collateralValue) = _positionValues(marketParams, account);
@@ -207,7 +234,9 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     /// @param account The account to read.
     /// @return collateral The account's supplied collateral, in the collateral token's native decimals.
     /// @return debt The account's debt with accrued interest, in the loan token's native decimals.
-    /// @return collateralValue The collateral valued in loan-token units via the market oracle.
+    /// @return collateralValue The collateral valued in loan-token units via the market oracle. Zero
+    ///         when there is no debt, in which case the oracle is not read: no consumer needs a value
+    ///         for a debt-free position, and an oracle outage must not block one.
     function _positionValues(MarketParams memory marketParams, address account)
         internal
         view
@@ -215,6 +244,7 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     {
         collateral = uint256(morpho.position(marketParams.id(), account).collateral);
         debt = morpho.expectedBorrowAssets(marketParams, account);
+        if (debt == 0) return (collateral, debt, 0);
         // price() is 1e36-scaled, so mulDiv keeps the collateral * price product in full 512-bit
         // precision and avoids a phantom-overflow revert.
         collateralValue = Math.mulDiv(collateral, IOracle(marketParams.oracle).price(), ORACLE_PRICE_SCALE);
@@ -228,7 +258,9 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     /// @return The current LTV as an `Ltv` (WAD, 1e18 == 100%).
     function _ltv(uint256 debt, uint256 collateralValue) internal pure returns (Ltv) {
         if (collateralValue == 0) return toLtv(debt == 0 ? 0 : type(uint256).max);
-        return toLtv(debt * Units.WAD / collateralValue);
+        // rounds up so a position at the bound is never certified by a floored ratio; Morpho's own
+        // `_isHealthy` rounds against the borrower, and the two must agree at `bound == lltv`
+        return toLtv(Math.mulDiv(debt, Units.WAD, collateralValue, Math.Rounding.Ceil));
     }
 
     /// @notice Resolves a market key to the Morpho `MarketParams` it names, reverting unless the
@@ -243,7 +275,9 @@ contract MorphoLendingAdapter is ILendingAdapter, PositionAmountResolver {
     }
 
     /// @notice Decodes a market key into `MarketParams` without checking the market exists. The
-    ///         caller checks `data.length` first, so `abi.decode` cannot revert here.
+    ///         caller checks `data.length` first, but `abi.decode` still reverts on a key whose
+    ///         address word does not fit in 160 bits, so `isSupportedMarket` reverts on such a key
+    ///         rather than returning false.
     /// @param market The market key to decode.
     /// @return The Morpho market parameters the key describes.
     function _params(Market memory market) internal pure returns (MarketParams memory) {
