@@ -821,9 +821,12 @@ contract MarginRouter is
     ///         `addCollateral`, which reuses the `_readPosition` read for its `CollateralAdded`.
     /// @dev Pure event-emission helper (no external call), mirroring `_emitClosed`: callers resolve the
     ///      snapshot via `_readPosition` first and skip the emit when that read failed.
-    function _emitPosition(ILendingAdapter adapter, Market memory market, address account, PositionData memory position)
-        private
-    {
+    function _emitPosition(
+        ILendingAdapter adapter,
+        Market memory market,
+        address account,
+        PositionData memory position
+    ) private {
         emit PositionUpdated(
             msgSender(),
             account,
