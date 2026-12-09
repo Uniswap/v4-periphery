@@ -17,6 +17,8 @@ import {PermissionFlags} from "./libraries/PermissionFlags.sol";
 import {ActionConstants} from "../../libraries/ActionConstants.sol";
 import {Actions} from "../../libraries/Actions.sol";
 import {CalldataDecoder} from "../../libraries/CalldataDecoder.sol";
+import {PositionInfo} from "../../libraries/PositionInfoLibrary.sol";
+import {SlippageCheck} from "../../libraries/SlippageCheck.sol";
 
 contract PermissionedPositionManager is PositionManager {
     using CalldataDecoder for bytes;
@@ -34,7 +36,8 @@ contract PermissionedPositionManager is PositionManager {
         address caller,
         address lp,
         uint256 amount,
-        bool asClaim
+        bool asClaim,
+        bool burned
     );
     event ClaimWithdrawn(Currency indexed currency, address indexed from, address indexed to, uint256 amount);
 
@@ -60,24 +63,37 @@ contract PermissionedPositionManager is PositionManager {
         symbol = "UNI-V4-PERM-POSM";
     }
 
-    /// @notice Force-exit the LP from a position. Burns the NFT, unwinds liquidity, and delivers each currency.
-    /// @dev Either PA admin may call. First burns the position and settles both currencies as ERC-6909 claims to
-    ///      this contract; minting a claim moves no token, so no LP-controlled code runs and this step cannot be
-    ///      bricked. Then delivers each claim as the real asset to the LP, falling back to the admin, each in its
-    ///      own isolated unlock capped at `DELIVERY_GAS_LIMIT`; a recipient that reverts, strands a delta, or burns
-    ///      its capped gas only fails its own delivery, and the LP (or admin) is handed the 6909 claim instead
-    ///      (see `_deliverCurrency`). Emits one `CurrencyUnwound` event per leg.
+    /// @notice Force-exit the LP from a position, in full or in part. Unwinds `liquidity` and delivers each currency;
+    ///         burns the NFT once the whole position is unwound.
+    /// @dev Either PA admin may call. `liquidity` at or above the position's liquidity burns the position; a smaller
+    ///      value decreases it and leaves the NFT with the LP; zero collects the position's fees only, and burns a
+    ///      position that has no liquidity. First collects the position's fees, then removes the liquidity, settling
+    ///      both currencies as ERC-6909 claims to this contract after each step. A removal whose principal exceeds
+    ///      int128.max in either currency reverts, and such a position is unwound over several calls; the principal
+    ///      of a given `liquidity` follows the pool price at the time of the call. Then delivers each claim as the
+    ///      real asset to the LP, falling back to the admin, each in its own isolated unlock capped at
+    ///      `DELIVERY_GAS_LIMIT`; a recipient that reverts, strands a delta, or burns its capped gas only fails its
+    ///      own delivery, and the LP (or admin) is handed the 6909 claim instead (see `_deliverCurrency`). An amount
+    ///      above int128.max fails the same way. Emits one `CurrencyUnwound` event per leg, with `burned` set when
+    ///      the call burned the position.
     /// @param tokenId The position to unwind
-    /// @param amount0Min Minimum currency0 the burn must return; 0 disables the check
-    /// @param amount1Min Minimum currency1 the burn must return; 0 disables the check
-    /// @param hookData Forwarded to the pool's hook on removal, for hook extensions that require it
-    /// @dev Non-zero bounds revert the burn instead of executing it below them.
-    /// @dev Unsubscribes before burning, so the subscriber gets notifyUnsubscribe but not notifyBurn.
-    function unwindPosition(uint256 tokenId, uint128 amount0Min, uint128 amount1Min, bytes calldata hookData)
-        external
-        isNotLocked
-    {
-        (PoolKey memory poolKey,) = getPoolAndPositionInfo(tokenId);
+    /// @param liquidity The liquidity to remove; `type(uint256).max` unwinds the whole position
+    /// @param amount0Min Minimum currency0 principal the removal must return; 0 disables the check
+    /// @param amount1Min Minimum currency1 principal the removal must return; 0 disables the check
+    /// @param hookData Forwarded to the pool's hook on the fee collection and on the removal, for hook extensions
+    ///        that require it
+    /// @dev Non-zero bounds revert the removal instead of executing it below them. A call that removes no liquidity,
+    ///      a fee-only call or the burn of an empty position, reverts on a non-zero bound.
+    /// @dev Unsubscribes on every call, including a partial or fee-only one; the subscriber gets notifyUnsubscribe
+    ///      but neither notifyModifyLiquidity nor notifyBurn.
+    function unwindPosition(
+        uint256 tokenId,
+        uint256 liquidity,
+        uint128 amount0Min,
+        uint128 amount1Min,
+        bytes calldata hookData
+    ) external isNotLocked {
+        (PoolKey memory poolKey, PositionInfo info) = getPoolAndPositionInfo(tokenId);
         address admin0 = _getOwner(poolKey.currency0);
         address admin1 = _getOwner(poolKey.currency1);
         if (msg.sender != admin0 && msg.sender != admin1) revert Unauthorized();
@@ -97,27 +113,81 @@ contract PermissionedPositionManager is PositionManager {
             }
         }
 
-        // Approve so BURN_POSITION passes onlyIfApproved.
-        // ERC-721 _burn clears getApproved as part of its teardown, so the approval is self-cleaning.
+        uint128 positionLiquidity = _getLiquidity(tokenId, poolKey, info.tickLower(), info.tickUpper());
+        bool isFullUnwind = liquidity >= positionLiquidity;
+
+        // A call that removes no liquidity returns no principal, so it cannot meet a non-zero bound.
+        if (liquidity == 0 || positionLiquidity == 0) {
+            if (amount0Min != 0) revert SlippageCheck.MinimumAmountInsufficient(amount0Min, 0);
+            if (amount1Min != 0) revert SlippageCheck.MinimumAmountInsufficient(amount1Min, 0);
+        }
+
+        // Approve the caller for the removal. A burn clears getApproved; a partial unwind keeps the NFT, so the
+        // LP's own approval is put back afterwards.
+        address lpApproved = getApproved[tokenId];
         getApproved[tokenId] = msg.sender;
 
-        // Burn the position; settle both currencies as 6909 claims to this contract.
-        bytes memory actions =
-            abi.encodePacked(uint8(Actions.BURN_POSITION), uint8(Actions.MINT_6909), uint8(Actions.MINT_6909));
-        bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(tokenId, amount0Min, amount1Min, hookData);
-        params[1] = abi.encode(poolKey.currency0);
-        params[2] = abi.encode(poolKey.currency1);
-        poolManager.unlock(abi.encode(actions, params));
+        // A zero-liquidity decrease reverts on an empty position, so fees are only collected when there is liquidity.
+        poolManager.unlock(
+            _unwindPlan(
+                poolKey, tokenId, liquidity, amount0Min, amount1Min, hookData, isFullUnwind, positionLiquidity > 0
+            )
+        );
 
-        // Reads the full 6909 balance, not a burn delta: the burn output plus any stray MINT_6909 claims
+        if (!isFullUnwind) getApproved[tokenId] = lpApproved;
+
+        // Reads the full 6909 balance, not a burn delta: the removal output plus any stray MINT_6909 claims
         // parked in this contract.
         uint256 amount0 = poolManager.balanceOf(address(this), poolKey.currency0.toId());
         uint256 amount1 = poolManager.balanceOf(address(this), poolKey.currency1.toId());
 
         // Deliver the real asset to the LP, then the admin; on any grief, hand over the 6909 claim instead.
-        _deliverCurrency(poolKey.currency0, lp, tokenId, amount0);
-        _deliverCurrency(poolKey.currency1, lp, tokenId, amount1);
+        _deliverCurrency(poolKey.currency0, lp, tokenId, amount0, isFullUnwind);
+        _deliverCurrency(poolKey.currency1, lp, tokenId, amount1, isFullUnwind);
+    }
+
+    /// @notice Encode the unlock data for `unwindPosition`: collect fees as claims, then remove `liquidity` and settle
+    ///         the principal as claims.
+    /// @dev Each step is its action followed by a MINT_6909 per currency. The removal step is left out when
+    ///      `liquidity` is zero on a position with liquidity.
+    function _unwindPlan(
+        PoolKey memory poolKey,
+        uint256 tokenId,
+        uint256 liquidity,
+        uint128 amount0Min,
+        uint128 amount1Min,
+        bytes calldata hookData,
+        bool isFullUnwind,
+        bool collectFees
+    ) internal pure returns (bytes memory) {
+        bool removeLiquidity = isFullUnwind || liquidity != 0;
+        bytes memory mint0 = abi.encode(poolKey.currency0);
+        bytes memory mint1 = abi.encode(poolKey.currency1);
+        bytes memory actions;
+        bytes[] memory params = new bytes[]((collectFees ? 3 : 0) + (removeLiquidity ? 3 : 0));
+        uint256 i;
+
+        if (collectFees) {
+            actions =
+                abi.encodePacked(uint8(Actions.DECREASE_LIQUIDITY), uint8(Actions.MINT_6909), uint8(Actions.MINT_6909));
+            params[i++] = abi.encode(tokenId, uint256(0), uint128(0), uint128(0), hookData);
+            params[i++] = mint0;
+            params[i++] = mint1;
+        }
+        if (removeLiquidity) {
+            actions = abi.encodePacked(
+                actions,
+                uint8(isFullUnwind ? Actions.BURN_POSITION : Actions.DECREASE_LIQUIDITY),
+                uint8(Actions.MINT_6909),
+                uint8(Actions.MINT_6909)
+            );
+            params[i++] = isFullUnwind
+                ? abi.encode(tokenId, amount0Min, amount1Min, hookData)
+                : abi.encode(tokenId, liquidity, amount0Min, amount1Min, hookData);
+            params[i++] = mint0;
+            params[i++] = mint1;
+        }
+        return abi.encode(actions, params);
     }
 
     /// @notice Burn an ERC-6909 claim on the PoolManager and transfer the underlying currency to `to`.
@@ -316,31 +386,31 @@ contract PermissionedPositionManager is PositionManager {
     /// @notice Deliver `amount` of `currency` (held as a 6909 claim) to the LP, then the admin, else hand over the
     ///         claim. Each attempt is an isolated unlock capped at `DELIVERY_GAS_LIMIT`, so a reverting or gas-burning
     ///         recipient only fails its own leg. Emits one `CurrencyUnwound` per leg.
-    function _deliverCurrency(Currency currency, address lp, uint256 tokenId, uint256 amount) internal {
+    function _deliverCurrency(Currency currency, address lp, uint256 tokenId, uint256 amount, bool burned) internal {
         if (amount == 0) return;
 
         // Real asset to the LP.
         if (_tryDeliverAsset(currency, lp, amount)) {
-            emit CurrencyUnwound(tokenId, currency, lp, msg.sender, lp, amount, false);
+            emit CurrencyUnwound(tokenId, currency, lp, msg.sender, lp, amount, false, burned);
             return;
         }
         // Then the admin (permissioned currencies only; renounce is disabled, so a permissioned admin is never zero).
         address admin = _getOwner(currency);
         if (admin != address(0) && _tryDeliverAsset(currency, admin, amount)) {
-            emit CurrencyUnwound(tokenId, currency, admin, msg.sender, lp, amount, false);
+            emit CurrencyUnwound(tokenId, currency, admin, msg.sender, lp, amount, false, burned);
             return;
         }
-        // Both rejected: hand over the 6909 claim (no token code runs). Admin for a permissioned currency (the LP
-        // is non-compliant), else the LP.
+        // Both rejected: hand over the 6909 claim (no token code runs). Admin for a permissioned currency, else
+        // the LP.
         address claimTo = admin == address(0) ? lp : admin;
         poolManager.transfer(claimTo, currency.toId(), amount);
-        emit CurrencyUnwound(tokenId, currency, claimTo, msg.sender, lp, amount, true);
+        emit CurrencyUnwound(tokenId, currency, claimTo, msg.sender, lp, amount, true, burned);
     }
 
     /// @notice Attempt to deliver the real asset for `amount` of `currency` to `to` in an isolated unlock (burn
     ///         this contract's claim, take to `to`), forwarding at most `DELIVERY_GAS_LIMIT` gas. Returns false if
-    ///         `to` reverts, strands a delta, or exhausts the capped gas, in which case nothing was delivered and
-    ///         this contract still holds the claim.
+    ///         `to` reverts, strands a delta, or exhausts the capped gas, or `amount` exceeds int128.max, in which
+    ///         case nothing was delivered and this contract still holds the claim.
     function _tryDeliverAsset(Currency currency, address to, uint256 amount) internal returns (bool) {
         bytes memory actions = abi.encodePacked(uint8(Actions.UNWIND_WITH_FALLBACK));
         bytes[] memory params = new bytes[](1);

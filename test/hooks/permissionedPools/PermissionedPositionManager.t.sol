@@ -38,6 +38,7 @@ import {MockUnsubscribeRevertingSubscriber} from "../../mocks/MockUnsubscribeRev
 import {MockFlashAttackSubscriber} from "../../mocks/MockFlashAttackSubscriber.sol";
 import {MockBurnRevertingSubscriber} from "../../mocks/MockBurnRevertingSubscriber.sol";
 import {MockReentrantSubscriber} from "../../mocks/MockReentrantSubscriber.sol";
+import {MockSubscriber} from "../../mocks/MockSubscriber.sol";
 import {MockApprovalHijackSubscriber} from "../../mocks/MockApprovalHijackSubscriber.sol";
 import {MockRemoveLiquidityDataHook} from "./mocks/MockRemoveLiquidityDataHook.sol";
 import {HookMiner} from "../../shared/HookMiner.sol";
@@ -1861,9 +1862,9 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
 
     /// @dev V4 rounds in favor of the pool: a mint+burn roundtrip loses up to 1 wei per side.
     uint256 private constant _ROUNDTRIP_TOLERANCE = 1;
-    // Literal `unwindPosition(uint256,uint128,uint128,bytes)` selector; the concrete type is deliberately not
+    // Literal `unwindPosition(uint256,uint256,uint128,uint128,bytes)` selector; the concrete type is deliberately not
     // imported here (it is pinned to a different compiler profile, which conflicts with the test profile).
-    bytes4 internal constant _UNWIND_SELECTOR = 0xb0a281b0;
+    bytes4 internal constant _UNWIND_SELECTOR = 0xac4b9d69;
     bytes4 private constant _WITHDRAW_CLAIM_SELECTOR = 0xf77de3fc;
 
     event CurrencyUnwound(
@@ -1873,7 +1874,8 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         address caller,
         address lp,
         uint256 amount,
-        bool asClaim
+        bool asClaim,
+        bool burned
     );
     event ClaimWithdrawn(Currency indexed currency, address indexed from, address indexed to, uint256 amount);
 
@@ -1882,8 +1884,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
     }
 
     function _unwind(uint256 tokenId) internal {
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         require(ok, "unwindPosition failed");
     }
 
@@ -1928,9 +1932,9 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
 
         // Full-data check verifies caller == admin (msgSender() returns the unwindPosition caller, not PoolManager).
         vm.expectEmit(true, true, true, true);
-        emit CurrencyUnwound(tokenId, key2.currency0, alice, admin, alice, deposited0 - 1, false);
+        emit CurrencyUnwound(tokenId, key2.currency0, alice, admin, alice, deposited0 - 1, false, true);
         vm.expectEmit(true, true, true, true);
-        emit CurrencyUnwound(tokenId, key2.currency1, alice, admin, alice, deposited2 - 1, false);
+        emit CurrencyUnwound(tokenId, key2.currency1, alice, admin, alice, deposited2 - 1, false, true);
         vm.prank(admin);
         _unwind(tokenId);
 
@@ -1981,9 +1985,9 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
 
         // pa0 leg lands at admin1 as underlying; regular leg lands at alice as underlying
         vm.expectEmit(true, true, true, false);
-        emit CurrencyUnwound(tokenId, key0.currency0, admin1, address(0), address(0), 0, false);
+        emit CurrencyUnwound(tokenId, key0.currency0, admin1, address(0), address(0), 0, false, true);
         vm.expectEmit(true, true, true, false);
-        emit CurrencyUnwound(tokenId, key0.currency1, alice, address(0), address(0), 0, false);
+        emit CurrencyUnwound(tokenId, key0.currency1, alice, address(0), address(0), 0, false, true);
         vm.prank(admin1);
         _unwind(tokenId);
 
@@ -2011,9 +2015,9 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
 
         // pa0 leg lands at admin1 as 6909 (asClaim=true); regular leg lands at alice as underlying
         vm.expectEmit(true, true, true, false);
-        emit CurrencyUnwound(tokenId, key0.currency0, admin1, address(0), address(0), 0, true);
+        emit CurrencyUnwound(tokenId, key0.currency0, admin1, address(0), address(0), 0, true, true);
         vm.expectEmit(true, true, true, false);
-        emit CurrencyUnwound(tokenId, key0.currency1, alice, address(0), address(0), 0, false);
+        emit CurrencyUnwound(tokenId, key0.currency1, alice, address(0), address(0), 0, false, true);
         vm.prank(admin1);
         _unwind(tokenId);
 
@@ -2112,9 +2116,9 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
 
         // pa0 leg lands at alice as underlying; regular leg falls back to 6909 mint to alice (asClaim=true)
         vm.expectEmit(true, true, true, false);
-        emit CurrencyUnwound(tokenId, key0.currency0, alice, address(0), address(0), 0, false);
+        emit CurrencyUnwound(tokenId, key0.currency0, alice, address(0), address(0), 0, false, true);
         vm.expectEmit(true, true, true, false);
-        emit CurrencyUnwound(tokenId, key0.currency1, alice, address(0), address(0), 0, true);
+        emit CurrencyUnwound(tokenId, key0.currency1, alice, address(0), address(0), 0, true, true);
         vm.prank(admin1);
         _unwind(tokenId);
 
@@ -2137,8 +2141,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         _test_permissioned_mint_allowed_user(key2);
 
         vm.prank(notAdmin);
-        (bool ok, bytes memory data) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok, bytes memory data) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertEq(ok, false);
         assertEq(bytes4(data), Unauthorized.selector);
     }
@@ -2423,8 +2429,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         uint256 tokenId = lpm.nextTokenId();
         _test_permissioned_mint_allowed_user(key2);
 
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(1), uint128(1), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(1), uint128(1), bytes(""))
+            );
 
         assertEq(ok, true);
         assertEq(lpm.getPositionLiquidity(tokenId), 0);
@@ -2439,7 +2447,11 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         uint256 liquidityBefore = lpm.getPositionLiquidity(tokenId);
 
         (bool ok, bytes memory data) = address(lpm)
-            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint128).max, type(uint128).max, bytes("")));
+            .call(
+                abi.encodeWithSelector(
+                    _UNWIND_SELECTOR, tokenId, type(uint256).max, type(uint128).max, type(uint128).max, bytes("")
+                )
+            );
 
         assertEq(ok, false);
         assertEq(bytes4(data), SlippageCheck.MinimumAmountInsufficient.selector);
@@ -2456,8 +2468,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         mint(config, 1e18, alice, ZERO_BYTES);
 
         bytes memory hookData = abi.encode("force-exit", tokenId);
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), hookData));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), hookData)
+            );
 
         assertEq(ok, true);
         assertEq(hook.lastHookData(), hookData, "hook received the caller-supplied hookData");
@@ -2473,11 +2487,111 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         vm.prank(alice);
         mint(config, 1e18, alice, ZERO_BYTES);
 
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
 
         assertEq(ok, false);
         assertEq(lpm.getPositionLiquidity(tokenId), 1e18, "position untouched");
+    }
+
+    /// @dev A partial unwind applies the bounds to the decrease: an unreachable bound on either currency reverts
+    ///      and leaves the position intact, and reachable bounds let it through.
+    function test_unwindPosition_partial_appliesMinAmounts() public {
+        uint256 tokenId = lpm.nextTokenId();
+        _test_permissioned_mint_allowed_user(key2);
+        uint256 liquidityBefore = lpm.getPositionLiquidity(tokenId);
+        uint256 half = liquidityBefore / 2;
+
+        (bool ok, bytes memory data) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, half, type(uint128).max, uint128(0), bytes("")));
+        assertEq(ok, false, "amount0Min");
+        assertEq(bytes4(data), SlippageCheck.MinimumAmountInsufficient.selector);
+
+        (ok, data) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, half, uint128(0), type(uint128).max, bytes("")));
+        assertEq(ok, false, "amount1Min");
+        assertEq(bytes4(data), SlippageCheck.MinimumAmountInsufficient.selector);
+        assertEq(lpm.getPositionLiquidity(tokenId), liquidityBefore, "position untouched");
+
+        (ok,) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, half, uint128(1), uint128(1), bytes("")));
+        assertEq(ok, true, "reachable bounds");
+        assertEq(lpm.getPositionLiquidity(tokenId), liquidityBefore - half);
+    }
+
+    /// @dev A fee-only unwind reverts on a non-zero bound in either currency, and passes with both at zero.
+    function test_unwindPosition_zeroLiquidity_revertsOnNonZeroMinAmounts() public {
+        uint256 tokenId = lpm.nextTokenId();
+        _test_permissioned_mint_allowed_user(key2);
+        uint256 liquidityBefore = lpm.getPositionLiquidity(tokenId);
+
+        (bool ok, bytes memory data) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint256(0), uint128(1), uint128(0), bytes("")));
+        assertEq(ok, false, "amount0Min");
+        assertEq(data, abi.encodeWithSelector(SlippageCheck.MinimumAmountInsufficient.selector, uint128(1), uint128(0)));
+
+        (ok, data) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint256(0), uint128(0), uint128(2), bytes("")));
+        assertEq(ok, false, "amount1Min");
+        assertEq(data, abi.encodeWithSelector(SlippageCheck.MinimumAmountInsufficient.selector, uint128(2), uint128(0)));
+
+        (ok,) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint256(0), uint128(0), uint128(0), bytes("")));
+        assertEq(ok, true);
+        assertEq(lpm.getPositionLiquidity(tokenId), liquidityBefore);
+    }
+
+    /// @dev `burned` is false on the events of a partial unwind and true on those of the call that burns the NFT.
+    function test_unwindPosition_emitsBurnedOnlyOnFullUnwind() public {
+        uint256 tokenId = lpm.nextTokenId();
+        _test_permissioned_mint_allowed_user(key2);
+        uint256 half = lpm.getPositionLiquidity(tokenId) / 2;
+
+        vm.recordLogs();
+        (bool ok,) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, half, uint128(0), uint128(0), bytes("")));
+        assertEq(ok, true, "partial");
+        assertEq(_assertUnwoundBurned(vm.getRecordedLogs(), false), 2, "partial events");
+
+        (ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
+        assertEq(ok, true, "full");
+        assertEq(_assertUnwoundBurned(vm.getRecordedLogs(), true), 2, "full events");
+    }
+
+    /// @dev asserts `burned` on every CurrencyUnwound log and returns how many there were
+    function _assertUnwoundBurned(Vm.Log[] memory logs, bool expected) private pure returns (uint256 count) {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] != CurrencyUnwound.selector) continue;
+            (,,,, bool burned) = abi.decode(logs[i].data, (address, address, uint256, bool, bool));
+            assertEq(burned, expected);
+            count++;
+        }
+    }
+
+    /// @dev A partial unwind forwards `hookData` on the decrease, and reverts in the hook without it.
+    function test_unwindPosition_partial_forwardsHookDataToHook() public {
+        (MockRemoveLiquidityDataHook hook, PoolKey memory hookKey) = _setUpRemoveLiquidityDataHookPool();
+        uint256 tokenId = lpm.nextTokenId();
+        PositionConfig memory config = PositionConfig({poolKey: hookKey, tickLower: -120, tickUpper: 120});
+        vm.prank(alice);
+        mint(config, 1e18, alice, ZERO_BYTES);
+
+        (bool ok,) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint256(4e17), uint128(0), uint128(0), bytes("")));
+        assertEq(ok, false, "empty hookData");
+
+        bytes memory hookData = abi.encode("force-exit", tokenId);
+        (ok,) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint256(4e17), uint128(0), uint128(0), hookData));
+
+        assertEq(ok, true);
+        assertEq(hook.lastHookData(), hookData, "hook received the caller-supplied hookData");
+        assertEq(lpm.getPositionLiquidity(tokenId), 6e17);
     }
 
     /// @dev Deploys a hook mined with BEFORE_REMOVE_LIQUIDITY_FLAG, allowlists it, and opens a pool
@@ -2520,14 +2634,38 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         assertEq(address(INotifier(address(lpm)).subscriber(tokenId)), address(sub));
 
         // address(this) is admin of both adapters (default setUp)
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertEq(ok, true);
 
         // subscriber detached, NFT burned
         assertEq(address(INotifier(address(lpm)).subscriber(tokenId)), address(0));
         vm.expectRevert();
         IERC721(address(lpm)).ownerOf(tokenId);
+    }
+
+    /// @dev A partial unwind leaves the NFT with the LP and detaches its subscriber, which is told of the
+    ///      unsubscription only.
+    function test_unwindPosition_partial_unsubscribes() public {
+        uint256 tokenId = lpm.nextTokenId();
+        _test_permissioned_mint_allowed_user(key2);
+        uint256 half = lpm.getPositionLiquidity(tokenId) / 2;
+
+        MockSubscriber sub = new MockSubscriber(lpm);
+        vm.prank(alice);
+        INotifier(address(lpm)).subscribe(tokenId, address(sub), "");
+
+        (bool ok,) = address(lpm)
+            .call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, half, uint128(0), uint128(0), bytes("")));
+        assertEq(ok, true);
+
+        assertEq(IERC721(address(lpm)).ownerOf(tokenId), alice);
+        assertEq(address(INotifier(address(lpm)).subscriber(tokenId)), address(0));
+        assertEq(sub.notifyUnsubscribeCount(), 1);
+        assertEq(sub.notifyModifyLiquidityCount(), 0);
+        assertEq(sub.notifyBurnCount(), 0);
     }
 
     /// @dev Admin force-exit succeeds even when the LP attaches a subscriber that leaves an UNSETTLED
@@ -2548,8 +2686,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
 
         // address(this) is admin of both adapters (default setUp).
         // Before the fix this reverts with CurrencyNotSettled and `ok` is false.
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertEq(ok, true);
 
         // subscriber detached, NFT burned. `notifyUnsubscribeCount` is not asserted: with the manager
@@ -2594,8 +2734,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         vm.expectEmit(true, true, false, true, address(lpm));
         emit INotifier.Unsubscription(tokenId, address(replacement));
 
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertEq(ok, true);
 
         // The re-attached subscriber was force-cleared before the burn, so the position is fully detached.
@@ -2625,8 +2767,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         sub.subscribeSelf(tokenId);
         assertEq(address(INotifier(address(lpm)).subscriber(tokenId)), address(sub));
 
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertEq(ok, true);
 
         // the hijacking write did land inside the callback, and was discarded by the re-approval
@@ -2651,8 +2795,10 @@ contract PermissionedPositionManagerTest is Test, PermissionedPosmTestSetup, Liq
         vm.prank(alice);
         IERC721(address(lpm)).setApprovalForAll(address(sub), true);
 
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertEq(ok, true);
 
         assertEq(sub.notifyUnsubscribeCount(), 1);
