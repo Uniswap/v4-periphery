@@ -1350,45 +1350,67 @@ view uses different decimals (Arc's USDC) can never be credited at the wrong sca
 
 ## 10. Deployment addresses
 
-> **Deployment revision.** The mainnet suite below was deployed on 2026-10-22 from commit `1e818e62`
-> and carries the ABI this guide describes: the `Market.data` key, no governance or allowlist,
-> `Call`-sequence adapters, and the `NativeNotSupported` guard. One later router change is not yet
-> deployed: on this suite a zero `maxLtvAfter` on a partial decrease reverts `SlippageBoundRequired`
-> rather than `LtvBoundRequired` (commit `a8a60bd0`). Everything else in §11 matches.
+> **Deployment revision.** The suite below was deployed on 2026-12-01 from source identical to this
+> branch's `src/` and carries the ABI this guide describes, including the Sherlock and OpenZeppelin
+> diff audit fixes and the `executeNested` route call. Everything in §11 matches the deployed
+> contracts.
 
-The margin contracts below are the Ethereum mainnet deployment (DeployMargin.s.sol, chain 1), verified
-on-chain with `cast code`; the external dependencies follow. Other networks are deployment-specific.
+Every margin contract deploys through CreateX (`0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed`) with a
+CREATE3 salt, so each one sits at the same address on every chain it is deployed to. All of them were
+verified onchain with `cast code`, and each adapter's `lendingProtocol()` was read back on every chain.
 
+| Contract                      | Address                                      | Ethereum | Base | Arbitrum One | Robinhood Chain |
+| ----------------------------- | -------------------------------------------- | :------: | :--: | :----------: | :-------------: |
+| MarginRouter                  | `0x000000000291f27af8FCFC5ba9998398EAbDB6A8` | yes      | yes  | yes          | yes             |
+| MarginAccount implementation  | `0x00000000E592104c3fD8802184e36b3E21b3167a` | yes      | yes  | yes          | yes             |
+| MorphoLendingAdapter          | `0x000000006cEcF4ed693de06e4B3538Fc6ce8b4ea` | yes      | yes  | yes          | yes             |
+| AaveLendingAdapter (Aave v3)  | `0x0000000099e0dA20B62Bce6A0486522902d0db6D` | yes      | yes  | yes          | no              |
+| AaveV4LendingAdapter          | `0x0000000069fAdFCb9dd203fb8EA34Aea3e0c7e2B` | yes      | no   | no           | no              |
+| CompoundV3LendingAdapter      | `0x00000000e119c054270f2c2e1b3CBd24D4EbC692` | yes      | yes  | yes          | no              |
+| AaveLendingAdapter (SparkLend) | `0x000000007C0a502526D37C7B9848451d1cBE6443` | yes     | no   | no           | no              |
 
-| Contract                      | Address                                      | Notes                                                                             |
-| ----------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- |
-| MarginRouter                  | `0x0000000000890d0ee01040c8855A0423e37c757B` | mainnet (mined vanity); deployed 2026-10-22 at commit `1e818e62` (blocks 26244491-26244496) |
-| MarginAccount implementation  | `0xD9568a09F242fDDd01Be180359f67FbE31D4FaB7` | mainnet; the soulbound clone template                                             |
-| MorphoLendingAdapter          | `0x9770eB2e1e4e50126aC290F40340D4eB86c9ba91` | mainnet; `lendingProtocol()` is Morpho Blue; implements IAmountResolver           |
-| AaveLendingAdapter            | `0xBcdd5ae0cf217439d0B84Bc2ABA5E5238200Ee75` | mainnet; `lendingProtocol()` is the Aave v3 Pool; implements IAmountResolver      |
-| AaveV4LendingAdapter          | `0x6ED39e59c72aa67488a72b4544C680369373d81B` | mainnet; `lendingProtocol()` is the Aave v4 Main Spoke; implements IAmountResolver |
-| CompoundV3LendingAdapter      | `0x13352E9b6C57261Ce906a2984A15356547B40708` | mainnet; `lendingProtocol()` is the cUSDCv3 Comet; implements IAmountResolver     |
-| v4 PoolManager                | `0x000000000004444c5dc75cB358380D2e3dE08A90` | mainnet; the official Uniswap v4 deployment                                       |
-| Permit2                       | `0x000000000022D473030F116dDEE9F6B43aC78BA3` | canonical, same on all chains                                                     |
-| Morpho Blue                   | `0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb` | mainnet                                                                           |
-| Aave v3 PoolAddressesProvider | `0x2f39d218133AFaB8F2B819B1066c7E434Ad94E9e` | mainnet; resolves the Pool and protocol data provider for `AaveLendingAdapter`    |
-| Aave v3 Pool                  | `0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2` | mainnet; resolved from the addresses provider                                     |
-| Aave v3 protocol data provider | `0x0a16f2FCC0D44FaE41cc54e079281D84A363bECD` | mainnet; resolved from the addresses provider                                   |
-| Aave v4 Main Spoke            | `0x94e7A5dCbE816e498b89aB752661904E2F56c485` | mainnet; the Spoke `AaveV4LendingAdapter` routes through (verify with `cast code`) |
-| Aave v4 Core Hub              | `0xCca852Bc40e560adC3b1Cc58CA5b55638ce826c9` | mainnet; backs the Main Spoke's WETH and USDC reserves                            |
-| Aave v4 Main Spoke oracle     | `0x99B2B6CEa9C3D2fd8F4d90f86741C44B212a6127` | mainnet; reserveId-keyed (`getReservesPrices`), 8-decimal USD base               |
-| Compound v3 USDC Comet        | `0xc3d688B66703497DAA19211EEdff47f25384cdc3` | mainnet (cUSDCv3); base token USDC, the Comet `CompoundV3LendingAdapter` routes through |
-| WETH                          | `0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2` | mainnet                                                                           |
-| USDC                          | `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | mainnet                                                                           |
-| UNI                           | `0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984` | mainnet; the Compound long-UNI market collateral                                 |
+The two Aave v3 adapter rows are the same contract bound to different venues: SparkLend is an Aave v3
+fork, so its adapter is an `AaveLendingAdapter` built against Spark's PoolAddressesProvider. Each
+adapter implements `IAmountResolver`. Robinhood Chain has Uniswap v4 and Morpho Blue but neither Aave
+nor Compound, so it carries the Morpho adapter alone. Base has an Aave v4 deployment, but its Spoke
+serves tokenized equities and no adapter is deployed for it.
 
-Superseded margin deployments remain live onchain but should not be integrated against: routers
+The router's swap path needs a Universal Router 2.3.0 or later (one that exposes `executeNested`) on
+the target chain; it is passed per call (§1), so it is not part of this table.
+
+External dependencies, per chain (each adapter's `lendingProtocol()` returns the venue listed):
+
+| Dependency                         | Ethereum                                     | Base                                         | Arbitrum One                                 | Robinhood Chain                              |
+| ---------------------------------- | -------------------------------------------- | -------------------------------------------- | -------------------------------------------- | -------------------------------------------- |
+| v4 PoolManager                     | `0x000000000004444c5dc75cB358380D2e3dE08A90` | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | `0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32` | `0x8366a39CC670B4001A1121B8F6A443A643e40951` |
+| Permit2                            | `0x000000000022D473030F116dDEE9F6B43aC78BA3` | same                                         | same                                         | same                                         |
+| WETH9                              | `0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2` | `0x4200000000000000000000000000000000000006` | `0x82aF49447D8a07e3bd95BD0d56f35241523fBab1` | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` |
+| Morpho Blue                        | `0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb` | `0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb` | `0x6c247b1F6182318877311737BaC0844bAa518F5e` | `0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010` |
+| Aave v3 PoolAddressesProvider      | `0x2f39d218133AFaB8F2B819B1066c7E434Ad94E9e` | `0xe20fCBdBfFC4Dd138cE8b2E6FBb6CB49777ad64D` | `0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb` | none                                         |
+| Aave v3 Pool                       | `0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2` | `0xA238Dd80C259a72e81d7e4664a9801593F98d1c5` | `0x794a61358D6845594F94dc1DB02A252b5b4814aD` | none                                         |
+| Aave v4 Main Spoke                 | `0x94e7A5dCbE816e498b89aB752661904E2F56c485` | none                                         | none                                         | none                                         |
+| Compound v3 USDC Comet (cUSDCv3)   | `0xc3d688B66703497DAA19211EEdff47f25384cdc3` | `0xb125E6687d4313864e53df431d5425969c15Eb2F` | `0x9c4ec768c28520B50860ea7a15bd7213a9fF58bf` | none                                         |
+| SparkLend PoolAddressesProvider    | `0x02C3eA4e34C0cBd694D2adFa2c690EECbC1793eE` | none                                         | none                                         | none                                         |
+| SparkLend Pool                     | `0xC13e21B648A5Ee794902342038FF3aDAB66BE987` | none                                         | none                                         | none                                         |
+
+The Aave v3 Pool and protocol data provider are resolved from the addresses provider on each use
+(mainnet data provider today: `0x0a16f2FCC0D44FaE41cc54e079281D84A363bECD`). On mainnet the Aave v4
+Main Spoke is backed by the Core Hub `0xCca852Bc40e560adC3b1Cc58CA5b55638ce826c9`, and its oracle
+`0x99B2B6CEa9C3D2fd8F4d90f86741C44B212a6127` is reserveId-keyed (`getReservesPrices`) with an 8-decimal
+USD base. Mainnet tokens used in this guide: USDC `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` and
+UNI `0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984` (the Compound long-UNI collateral).
+
+Superseded margin deployments remain live onchain but should not be integrated against. Their routers
+are `0x000000000e69bAAd36D7569eA3Bd9cd07e3AA084` (2026-11-19, the first CreateX suite on all four
+chains, before the Sherlock and OpenZeppelin diff audit fixes and `executeNested`),
+`0x0000000000890d0ee01040c8855A0423e37c757B` (2026-10-22, mainnet, commit `1e818e62`),
 `0x0000000000F57fCd0d5a78a19907240F1169EDEC` (2026-08-26, commit `0df9a61`, the pre-market-key ABI:
 `Market` without `data`, owned adapters with `setMarket`, router governance and an adapter allowlist),
 `0x000000000075e82F7B7DdC5DD1B4984b560eF5D4` (2026-08-12, pre-audit-fixes),
 `0x00000000000Dc78b00e36d3a7997Bd9c4cd9F1f0`, and `0x0000000007e3176429aDd4F6f0280D5DbD11aEC8`
-(earlier APIs), each with its own adapter set. Positions opened on them stay exitable through their
-own router or the owner escape hatch.
+(earlier APIs), each with its own adapter set. Accounts derive from the router address, so a position
+opened through one of them lives in a different account than the current router would compute; it
+stays exitable through its own router or the owner escape hatch.
 
 Morpho WETH/USDC market (collateral WETH, loan USDC), the canonical liquid market; its adapter key is
 `Market.data = abi.encode(oracle, irm, lltv)` with oracle `0x0F948CBa8231Db7898ef36A4212581Ad7b1B4580`,
