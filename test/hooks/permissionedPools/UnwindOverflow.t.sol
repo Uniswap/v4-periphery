@@ -292,6 +292,10 @@ contract UnwindOverflowTest is PermissionedPositionManagerTest {
             address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint256(0), uint128(1), uint128(0), ""));
         assertFalse(ok, "non-zero bound");
         assertEq(bytes4(ret), SlippageCheck.MinimumAmountInsufficient.selector);
+        (ok, ret) =
+            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, ALL, uint128(0), uint128(1), ""));
+        assertFalse(ok, "non-zero bound, full amount");
+        assertEq(bytes4(ret), SlippageCheck.MinimumAmountInsufficient.selector);
 
         assertTrue(_unwind(tokenId, 0), "zero amount");
 
