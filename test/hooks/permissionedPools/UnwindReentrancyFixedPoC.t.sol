@@ -212,8 +212,10 @@ contract UnwindReentrancyFixedPoC is PermissionedPositionManagerTest {
         assertEq(IERC721(address(lpm)).ownerOf(tokenId), address(lp));
 
         lp.arm(true); // its receive() will try to strand a delta when handed ETH
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertTrue(ok, "force-exit must succeed despite native reentrancy");
 
         vm.expectRevert();
@@ -264,8 +266,10 @@ contract UnwindReentrancyFixedPoC is PermissionedPositionManagerTest {
         assertEq(IERC721(address(lpm)).ownerOf(tokenId), alice);
 
         mal.arm(true);
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertTrue(ok, "force-exit must succeed despite malicious paired token");
 
         vm.expectRevert();
@@ -292,8 +296,10 @@ contract UnwindReentrancyFixedPoC is PermissionedPositionManagerTest {
         uint256 tokenId = _mintPosition(key, alice, 1 ether);
 
         uint256 ethBefore = alice.balance;
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertTrue(ok, "force-exit should succeed for a benign EOA");
         assertGt(alice.balance, ethBefore, "benign EOA LP received real ETH");
         assertEq(manager.balanceOf(alice, 0), 0, "no ETH claim minted for the benign case");
@@ -379,8 +385,10 @@ contract UnwindReentrancyFixedPoC is PermissionedPositionManagerTest {
         malU.arm(true); // its transfer during the adapter unwrap will strand a delta
 
         // address(this) is admin of the valid adapter0, so it is authorized to force-exit.
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertTrue(ok, "force-exit must succeed vs an LP-admined malicious PA");
         vm.expectRevert();
         IERC721(address(lpm)).ownerOf(tokenId);
@@ -398,8 +406,10 @@ contract UnwindReentrancyFixedPoC is PermissionedPositionManagerTest {
         IPermissionsAdapter(paEvil).updateAllowedWrapper(address(lpm), false);
 
         malU.arm(true);
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertTrue(ok, "force-exit must succeed even after allowedWrappers is revoked (wrap-only gate)");
         vm.expectRevert();
         IERC721(address(lpm)).ownerOf(tokenId);
@@ -426,8 +436,10 @@ contract UnwindReentrancyFixedPoC is PermissionedPositionManagerTest {
         uint256 tokenId = _mintPosition(key, address(lp), 1 ether);
         assertEq(IERC721(address(lpm)).ownerOf(tokenId), address(lp));
 
-        (bool ok,) =
-            address(lpm).call(abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes("")));
+        (bool ok,) = address(lpm)
+            .call(
+                abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""))
+            );
         assertTrue(ok, "force-exit must succeed despite a gas-griefing receive()");
 
         vm.expectRevert();
