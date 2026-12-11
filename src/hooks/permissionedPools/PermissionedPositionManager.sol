@@ -86,6 +86,10 @@ contract PermissionedPositionManager is PositionManager {
     ///      a fee-only call or the burn of an empty position, reverts on a non-zero bound.
     /// @dev Unsubscribes on every call, including a partial or fee-only one; the subscriber gets notifyUnsubscribe
     ///      but neither notifyModifyLiquidity nor notifyBurn.
+    /// @dev A position whose uncollected fees alone exceed int128.max in either currency cannot be unwound by the
+    ///      admin or modified by the LP.
+    /// @dev The burn of a position with no liquidity and no fees emits no `CurrencyUnwound`; only the ERC-721
+    ///      Transfer to address(0) marks it.
     function unwindPosition(
         uint256 tokenId,
         uint256 liquidity,
