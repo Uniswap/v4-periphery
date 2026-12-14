@@ -177,7 +177,8 @@ contract UnwindGasGriefPoC is PermissionedPositionManagerTest {
     ///         bounded and a normal gas budget succeeds.
     function test_Fixed_singleCurrencyGrief_forceExitSucceedsAtNormalGas() public {
         (uint256 tokenId,, address paEvil, address evilLp) = _setupGasGriefPaPool();
-        bytes memory callData = abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes(""));
+        bytes memory callData =
+            abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""));
 
         uint256[3] memory gasLevels = [uint256(5_000_000), 10_000_000, 30_000_000];
 
@@ -212,7 +213,8 @@ contract UnwindGasGriefPoC is PermissionedPositionManagerTest {
     ///         succeeds.
     function test_Fixed_doubleCurrencyGrief_forceExitSucceedsAtNormalGas() public {
         (uint256 tokenId,,, address evilLp) = _setupDoubleGasGriefPaPool();
-        bytes memory callData = abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, uint128(0), uint128(0), bytes(""));
+        bytes memory callData =
+            abi.encodeWithSelector(_UNWIND_SELECTOR, tokenId, type(uint256).max, uint128(0), uint128(0), bytes(""));
 
         uint256[3] memory gasLevels = [uint256(5_000_000), 10_000_000, 30_000_000];
         for (uint256 i = 0; i < gasLevels.length; i++) {
